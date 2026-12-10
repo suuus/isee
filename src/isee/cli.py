@@ -19,9 +19,12 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "0.2.1"
+VERSION = "0.4.0"
 RESOLUTION_SCHEMA = "adrp-resolution/v1"
 MANIFEST_SCHEMA = "isee-execution-manifest/v1"
+DEFAULT_ENTRY_POINT = "repository-development"
+MINIMUM_ASRP_VERSION = (0, 2, 0)
+MINIMUM_ADRP_VERSION = (0, 2, 0)
 AERP_RECORD_SCHEMA = "aerp-evidence-record/v1"
 AERP_BUNDLE_SCHEMA = "aerp-evidence-bundle/v1"
 HOOK_PATH = ".github/hooks/isee.json"
@@ -44,7 +47,7 @@ WRITE_TOOL_NAMES = {
     "write_file",
 }
 PATH_ARGUMENT_NAMES = {"file", "file_path", "filepath", "filename", "path", "target"}
-SHELL_META = set(";&|<>`$\\\n\r(){}*?[]#")
+SHELL_META = set(";&|<>`$\\\n\r(){}*?[]#~!")
 
 
 class IseeError(RuntimeError):
@@ -65,6 +68,8 @@ def read_json(path: Path) -> dict[str, Any]:
         value = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise IseeError(f"file not found: {path}") from exc
+    except OSError as exc:
+        raise IseeError(f"cannot read {path}: {exc}") from exc
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise IseeError(f"invalid UTF-8 JSON in {path}: {exc}") from exc
     fail(isinstance(value, dict), f"{path} must contain a JSON object")
@@ -86,7 +91,11 @@ def atomic_write_text(path: Path, content: str) -> None:
 
 
 def atomic_write_json(path: Path, value: dict[str, Any]) -> None:
-    atomic_write_text(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+    atomic_write_text(path, json_text(value))
+
+
+def json_text(value: dict[str, Any]) -> str:
+    return json.dumps(value, ensure_ascii=False, indent=2) + "\n"
 
 
 def command_path(name: str) -> str:
@@ -99,15 +108,18 @@ def command_path(name: str) -> str:
     return resolved
 
 
-def run_json(name: str, arguments: list[str]) -> dict[str, Any]:
+def run_json(name: str, arguments: list[str], *, cwd: Path | None = None) -> dict[str, Any]:
     process = subprocess.run(
         [command_path(name), *arguments],
+        cwd=cwd,
         text=True,
         capture_output=True,
         check=False,
     )
     if process.returncode != 0:
         detail = process.stderr.strip() or process.stdout.strip()
+        if name == "asrp" and "--intent-resolution" in arguments and "unrecognized arguments" in detail:
+            raise IseeError("scoped Intent requires ASRP 0.2.0 or later; update the suite CLIs with isee-setup")
         raise IseeError(f"{name} failed ({process.returncode}): {detail}")
     try:
         value = json.loads(process.stdout)
@@ -117,7 +129,103 @@ def run_json(name: str, arguments: list[str]) -> dict[str, Any]:
     return value
 
 
-def render_context(resolution: dict[str, Any], manifest: dict[str, Any]) -> str:
+def intent_control_coverage(
+    resolution: dict[str, Any], manifest: dict[str, Any], root: Path,
+) -> dict[str, Any]:
+    gates = {
+        item.get("gate_id"): item for item in manifest.get("gates", [])
+        if isinstance(item, dict) and isinstance(item.get("gate_id"), str)
+    }
+    requirements = {
+        item.get("requirement_id"): item for item in manifest.get("evidence_requirements", [])
+        if isinstance(item, dict) and isinstance(item.get("requirement_id"), str)
+    }
+    entry_point = manifest.get("entry_point", {})
+    required_gates = set(entry_point.get("required_gates", [])) if isinstance(entry_point, dict) else set()
+    entries = []
+    for active in resolution.get("active", []):
+        fail(
+            isinstance(active, dict) and isinstance(active.get("path"), str),
+            "ADRP active entries must include a source path",
+        )
+        path = resolve_from(active["path"], root)
+        record = read_json(path)
+        ratification = record.get("ratification")
+        fail(
+            record.get("schema_version") == "ape-decision-record/v1"
+            and record.get("decision_id") == active.get("decision_id")
+            and record.get("record_id") == active.get("record_id")
+            and record.get("record_version") == active.get("record_version")
+            and isinstance(ratification, dict)
+            and ratification.get("record_fingerprint") == active.get("record_fingerprint"),
+            f"active ADRP source does not match its resolution: {active.get('decision_id')}",
+        )
+        contract = record.get("execution_contract")
+        uncovered = []
+        if not isinstance(contract, dict):
+            uncovered.append("execution_contract is missing; legacy Intent must be re-ratified")
+            disposition = None
+            controls = []
+        else:
+            disposition = contract.get("disposition")
+            controls = contract.get("controls")
+            if not isinstance(controls, list):
+                controls = []
+            if disposition == "unresolved":
+                uncovered.append("execution_contract disposition is unresolved")
+            elif disposition == "no_additional_controls":
+                if controls != []:
+                    uncovered.append("no_additional_controls must not declare controls")
+            elif disposition == "mapped_controls":
+                if not isinstance(controls, list) or not controls:
+                    uncovered.append("mapped_controls must declare at least one control")
+                    controls = []
+                for control in controls:
+                    if not isinstance(control, dict):
+                        uncovered.append("execution_contract contains an invalid control")
+                        continue
+                    gate_id = control.get("gate_id")
+                    requirement_id = control.get("evidence_requirement_id")
+                    gate = gates.get(gate_id) if isinstance(gate_id, str) else None
+                    requirement = requirements.get(requirement_id) if isinstance(requirement_id, str) else None
+                    if not isinstance(gate_id, str) or gate is None or gate_id not in required_gates:
+                        uncovered.append(f"gate {gate_id!r} is not required by the selected entry point")
+                    if requirement is None:
+                        uncovered.append(f"Evidence requirement {requirement_id!r} is not in the manifest")
+                    elif not isinstance(requirement.get("gate_refs"), list) or gate_id not in requirement["gate_refs"]:
+                        uncovered.append(f"Evidence requirement {requirement_id!r} is not linked to gate {gate_id!r}")
+                    if requirement is not None and control.get("required_result") not in requirement.get("required_results", []):
+                        uncovered.append(
+                            f"Evidence requirement {requirement_id!r} does not accept result {control.get('required_result')!r}"
+                        )
+                    if gate is not None and control.get("blocking") is not (gate.get("mode") == "blocking"):
+                        uncovered.append(f"control blocking expectation does not match gate {gate_id!r}")
+            else:
+                uncovered.append(f"execution_contract disposition {disposition!r} is invalid")
+        entries.append({
+            "decision_id": active["decision_id"],
+            "title": active.get("title", record.get("title", active["decision_id"])),
+            "intent_binding": {
+                key: active[key]
+                for key in ("decision_id", "record_id", "record_version", "record_fingerprint")
+            },
+            "decision_statement": record.get("decision_statement", ""),
+            "disposition": disposition,
+            "basis": contract.get("basis") if isinstance(contract, dict) else None,
+            "controls": controls,
+            "uncovered": uncovered,
+            "covered": not uncovered,
+        })
+    return {
+        "complete": bool(entries) and all(item["covered"] for item in entries),
+        "decisions": entries,
+    }
+
+
+def render_context(
+    resolution: dict[str, Any], manifest: dict[str, Any],
+    coverage: dict[str, Any] | None = None,
+) -> str:
     active = resolution.get("active", [])
     gates = manifest.get("gates", [])
     requirements = manifest.get("evidence_requirements", [])
@@ -145,6 +253,27 @@ def render_context(resolution: dict[str, Any], manifest: dict[str, Any]) -> str:
                 f"  - Canonical path: `{item['path']}`",
             ]
         )
+    lines.extend([
+        "", "## Intent control coverage", "",
+        "Structural mapping only: valid gate/Evidence references do not establish semantic completeness or legal/regulatory compliance.",
+        "",
+    ])
+    if coverage is None:
+        lines.append("- Not evaluated; run `isee preflight` before execution.")
+    else:
+        for item in coverage["decisions"]:
+            statement = json.dumps(item["decision_statement"], ensure_ascii=False)
+            lines.append(f"- **{item['decision_id']} — {item['title']}**: {statement}")
+            lines.append(f"  - Execution contract: `{item['disposition']}` — {item['basis'] or 'no basis recorded'}")
+            controls = json.dumps(item["controls"], ensure_ascii=False)
+            lines.append(f"  - Ratified gate/Evidence obligations: {controls}")
+            if item["covered"]:
+                lines.append("  - Structural mapping to the selected Structure is verified; semantic sufficiency is not evaluated here.")
+            else:
+                lines.append(
+                    f"  - Uncovered ({'; '.join(item['uncovered'])}); "
+                    "review the ratified Intent contract and selected ASRP controls."
+                )
     lines.extend(["", "## Structure", ""])
     for item in manifest["structure_bindings"]:
         lines.append(
@@ -172,7 +301,7 @@ def render_context(resolution: dict[str, Any], manifest: dict[str, Any]) -> str:
             "",
             "1. Preserve the listed ADRP and ASRP fingerprints in plans, approvals, and traces.",
             "2. Do not weaken blocking gates or ADRP autonomy boundaries.",
-            "3. Ask before actions whose resolved autonomy is `ALWAYS_ASK` or `UNRESOLVED`.",
+            "3. Ask before an `ALWAYS_ASK` or `UNRESOLVED` action unless its current plan was already approved.",
             "4. Never perform an action whose resolved autonomy is `NEVER`.",
             "5. Produce and verify the required AERP Evidence.",
             "6. Keep failed, warning, error, and inconclusive Evidence visible.",
@@ -196,6 +325,15 @@ def render_instructions(context_path: str, manifest_path: str) -> str:
             f"`{manifest_path}`.",
             "",
             "- Follow active ADRP Intent and ASRP Structure.",
+            "- Reuse a current preflight when scope, action, and entry point match; otherwise run scoped preflight.",
+            "- If the matching preflight is authorized and the change stays within existing approvals, "
+            "proceed without asking again. Routine changes that preserve governed behavior "
+            "do not need a new policy decision.",
+            "- Escalate only material policy changes that existing Intent does not settle. "
+            "A general authorization to edit is not approval to expand the governed activity.",
+            "- Stop on `NEVER`; request human approval for an unapproved `ALWAYS_ASK` or `UNRESOLVED`.",
+            "- Reuse existing Structure and gates when Intent changes.",
+            "- Stop if a ratified Intent execution contract does not map to the selected Structure.",
             "- Preserve their exact fingerprints in plans and execution metadata.",
             "- Do not bypass blocking gates.",
             "- Do not treat missing governance as permission.",
@@ -203,7 +341,7 @@ def render_instructions(context_path: str, manifest_path: str) -> str:
             "- Never report an unexecuted, failed, error, or inconclusive check as passed.",
             "",
             "If these files are stale, missing, contradictory, or cannot be validated, stop",
-            "and request ISEE preflight rather than guessing.",
+            "and refresh via scoped ISEE preflight rather than guessing. Report any remaining blocker.",
             "",
         ]
     )
@@ -308,20 +446,24 @@ def read_hook_payload() -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
-def preflight_manifest_is_current(root: Path) -> bool:
-    try:
-        preflight = read_json(root / ".github/isee/preflight.json")
-        manifest = read_json(root / ".github/isee/execution-manifest.json")
-    except IseeError:
-        return False
+def current_manifest(root: Path, preflight: dict[str, Any]) -> dict[str, Any] | None:
+    path = root / ".github/isee/execution-manifest.json"
+    manifest = read_optional_json(path)
+    if manifest is None:
+        return None
     integrity = manifest.get("integrity")
     fingerprint = integrity.get("manifest_fingerprint") if isinstance(integrity, dict) else None
-    return (
+    digest = preflight.get("manifest_digest")
+    if (
         manifest.get("schema_version") == MANIFEST_SCHEMA
         and isinstance(fingerprint, str)
         and bool(fingerprint)
         and preflight.get("manifest_fingerprint") == fingerprint
-    )
+        and digest is not None
+        and digest == file_digest(path)
+    ):
+        return manifest
+    return None
 
 
 def source_key(value: str, root: Path) -> str:
@@ -333,32 +475,51 @@ def source_key(value: str, root: Path) -> str:
         return resolved.as_posix()
 
 
-def source_digest(key: str, root: Path) -> str:
-    path = Path(key)
-    if not path.is_absolute():
-        path = root / path
+def file_digest(path: Path) -> str | None:
+    try:
+        return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+    except OSError:
+        return None
+
+
+def source_files(path: Path) -> list[Path]:
     if path.is_file():
-        files = [path]
-    elif path.is_dir():
-        files = sorted(
-            item
-            for item in path.rglob("*")
-            if item.is_file()
-            and not any(part.startswith(".") for part in item.relative_to(path).parts)
-        )
-    else:
+        return [path]
+    return sorted(item for item in path.rglob("*") if item.is_file())
+
+
+def source_digest(key: str, root: Path) -> str:
+    path = root / key
+    if not path.exists():
         return "missing"
     digest = hashlib.sha256()
-    for item in files:
+    for item in source_files(path):
         name = item.relative_to(path).as_posix() if path.is_dir() else item.name
+        content_digest = file_digest(item)
+        if content_digest is None:
+            return "unreadable"
         digest.update(name.encode("utf-8") + b"\0")
-        digest.update(hashlib.sha256(item.read_bytes()).digest())
+        digest.update(bytes.fromhex(content_digest.removeprefix("sha256:")))
     return "sha256:" + digest.hexdigest()
 
 
 def source_digests(values: list[str], root: Path) -> dict[str, str]:
     keys = sorted({source_key(value, root) for value in values})
     return {key: source_digest(key, root) for key in keys}
+
+
+def canonical_source(path: Path, directory: Path) -> bool:
+    return (
+        path.resolve() == path and path.is_relative_to(directory) and path.exists()
+        and all(item.resolve() == item for item in source_files(path))
+    )
+
+
+def complete_governance_sources(sources: dict[str, str], root: Path) -> bool:
+    return sources.keys() == set(GOVERNED_SOURCE_DIRS.values()) and all(
+        (root / key).is_dir() and canonical_source(root / key, root / key)
+        for key in sources
+    )
 
 
 def read_optional_json(path: Path) -> dict[str, Any] | None:
@@ -369,11 +530,15 @@ def read_optional_json(path: Path) -> dict[str, Any] | None:
 
 
 def governance_status(root: Path) -> dict[str, Any]:
+    root = root.resolve()
     preflight = read_optional_json(root / ".github/isee/preflight.json")
     if preflight is None:
         return {
             "present": False,
             "governed": (root / ".github/decisions").is_dir(),
+            "sources_governed": False,
+            "historical": False,
+            "intent_coverage_complete": False,
             "authorized": False,
         }
     autonomy = preflight.get("autonomy")
@@ -385,25 +550,55 @@ def governance_status(root: Path) -> dict[str, Any]:
         if sources_recorded
         else []
     )
-    manifest_current = preflight_manifest_is_current(root)
-    current = manifest_current and sources_recorded and not changed
-    governed_roots = [(root / directory).resolve() for directory in GOVERNED_SOURCE_DIRS.values()]
-    sources_governed = sources_recorded and bool(sources) and all(
-        any(is_within(resolve_from(key, root), directory) for directory in governed_roots)
-        for key in sources
+    manifest = current_manifest(root, preflight)
+    manifest_current = manifest is not None
+    scoped_intent = preflight.get("scoped_intent")
+    scope_intent_current = bool(
+        manifest and isinstance(scoped_intent, list) and scoped_intent
+        and manifest.get("intent_bindings") == scoped_intent
     )
+    intent_coverage = preflight.get("intent_coverage")
+    coverage_decisions = intent_coverage.get("decisions") if isinstance(intent_coverage, dict) else None
+    expected_decisions = {
+        item["decision_id"] for item in manifest.get("intent_bindings", [])
+    } if manifest else set()
+    recorded_decisions = {
+        item.get("decision_id") for item in coverage_decisions if isinstance(item, dict)
+    } if isinstance(coverage_decisions, list) else set()
+    intent_coverage_recorded = bool(
+        isinstance(intent_coverage, dict)
+        and isinstance(coverage_decisions, list)
+        and len(coverage_decisions) == len(expected_decisions)
+        and recorded_decisions == expected_decisions
+    )
+    intent_coverage_complete = bool(
+        intent_coverage_recorded and intent_coverage.get("complete") is True
+        and all(item.get("covered") is True for item in coverage_decisions)
+    )
+    current = (
+        manifest_current and scope_intent_current and intent_coverage_recorded
+        and sources_recorded and not changed
+    )
+    sources_governed = sources_recorded and complete_governance_sources(sources, root)
+    historical = preflight.get("historical", False)
     approval = read_optional_json(root / ".github/isee/approval.json")
     approved = bool(
         current
+        and intent_coverage_complete
+        and not historical
         and approval is not None
         and approval.get("schema_version") == APPROVAL_SCHEMA
         and approval.get("manifest_fingerprint") == preflight.get("manifest_fingerprint")
+        and approval.get("manifest_digest") == preflight.get("manifest_digest")
         and approval.get("action") == preflight.get("action")
+        and approval.get("scope") == preflight.get("scope")
         and approval.get("outcome") == outcome
         and approval.get("sources") == sources
     )
     authorized = (
         current
+        and intent_coverage_complete
+        and not historical
         and sources_governed
         and (outcome == "PROCEED" or (outcome in ASK_OUTCOMES and approved))
     )
@@ -413,11 +608,16 @@ def governance_status(root: Path) -> dict[str, Any]:
         "outcome": outcome,
         "action": preflight.get("action"),
         "scope": preflight.get("scope"),
+        "entry_point": manifest["entry_point"]["entry_point_id"] if manifest else None,
         "as_of": preflight.get("as_of"),
         "manifest_fingerprint": preflight.get("manifest_fingerprint"),
         "current": current,
         "manifest_current": manifest_current,
+        "scope_intent_current": scope_intent_current,
+        "intent_coverage_recorded": intent_coverage_recorded,
+        "intent_coverage_complete": intent_coverage_complete,
         "sources_recorded": sources_recorded,
+        "historical": historical,
         "changed_sources": changed,
         "sources_governed": sources_governed,
         "approved": approved,
@@ -440,15 +640,28 @@ def status_summary(status: dict[str, Any]) -> str:
         parts.append("STALE (changed: " + ", ".join(status["changed_sources"]) + ")")
     elif not status["sources_recorded"]:
         parts.append("STALE (preflight predates source tracking)")
+    elif not status["intent_coverage_recorded"]:
+        parts.append("STALE (preflight predates Intent control coverage)")
+    elif not status["manifest_current"]:
+        parts.append("STALE (manifest missing, changed, or from an older preflight)")
     else:
-        parts.append("STALE (manifest changed)")
+        parts.append("STALE (preflight predates scoped Intent)")
     if status.get("action"):
         parts.append(f"action \"{status['action']}\"")
+    if status["current"]:
+        parts.append(f"scope \"{status['scope']}\"")
+        parts.append(f"entry {status['entry_point']}")
     if status["current"] and not status["sources_governed"]:
-        parts.append("sources outside .github/decisions and .github/structures (no auto-approval)")
+        parts.append("use the complete .github/decisions and .github/structures directories for auto-approval")
+    if status["current"] and not status["intent_coverage_complete"]:
+        parts.append("unmapped Intent obligations; review ratified contracts and ASRP gates")
     line = " · ".join(parts)
     if not status["current"]:
         line += " → rerun `isee preflight`"
+    elif status["historical"] or not status["sources_governed"]:
+        line += " → inspection only; rerun `isee preflight` with the default sources and current time"
+    elif not status["intent_coverage_complete"]:
+        line += " → review the ratified Intent contract and selected ASRP gates"
     elif status["outcome"] in ASK_OUTCOMES and not status["approved"]:
         line += " → ask a human to run `isee approve`"
     elif status["outcome"] == "NEVER":
@@ -527,7 +740,7 @@ def split_shell(command: str) -> list[list[str]] | None:
                 quote = None
             current.append(character)
         elif quote == '"':
-            if character in "$`\\\n":
+            if character in "$`\\\n!":
                 return None
             if character == '"':
                 quote = None
@@ -599,7 +812,7 @@ AERP_BUNDLE_VALUES = {
 CLI_INVOCATIONS: dict[tuple[str, str], dict[str, Any]] = {
     ("isee", "doctor"): invocation(positionals=False),
     ("isee", "status"): invocation(flags={"--summary"}, positionals=False),
-    ("isee", "evaluate"): invocation(values={"--manifest", "--evidence"}, flags={"--summary"}, positionals=False),
+    ("isee", "evaluate"): invocation(values={"--manifest", "--evidence", "--preflight"}, flags={"--summary"}, positionals=False),
     ("isee", "preflight"): invocation(
         values={"--decisions", "--structures", "--scope", "--entry-point", "--action", "--output-dir", "--instructions"},
         flags={"--require-proceed", "--summary"},
@@ -663,18 +876,49 @@ def preflight_outputs_are_safe(values: dict[str, list[str]], root: Path, cwd: Pa
     if len(output_dirs) > 1 or len(instructions) > 1:
         return False
     output_dir = resolve_from(output_dirs[0] if output_dirs else ".github/isee", cwd)
-    canonical_instructions = (root / ".github/instructions/isee.instructions.md").resolve()
-    if output_dir == (root / ".github/isee").resolve():
+    canonical_instructions = root / ".github/instructions/isee.instructions.md"
+    if output_dir == root / ".github/isee":
         target = resolve_from(instructions[0], cwd) if instructions else resolve_from(
             ".github/instructions/isee.instructions.md", cwd
         )
-        return target == canonical_instructions
+        return target == canonical_instructions and run_paths_safe(root)
     # Scenario runs keep every projected file inside their own .github/isee/<name>-run/ folder.
     return (
         is_run_directory(output_dir, root)
         and len(instructions) == 1
         and is_within(resolve_from(instructions[0], cwd), output_dir)
     )
+
+
+def run_paths_safe(root: Path) -> bool:
+    state = root / ".github/isee"
+    paths = [
+        state, *(state / name for name in GENERATED_STATE_FILES | {"context.md"}),
+        root / ".github/instructions/isee.instructions.md",
+    ]
+    return all(path.resolve() == path for path in paths)
+
+
+def pinned_executable(command: Any, artifacts: list[dict], root: Path) -> list[str] | None:
+    argv = safe_shell_argv(command) if isinstance(command, str) else None
+    if not argv or not argv[0].startswith("./") or ".." in Path(argv[0]).parts:
+        return None
+    relative = Path(argv[0]).as_posix()
+    path = root / relative
+    if path.resolve() != path or in_evidence_root(path, root) or not os.access(path, os.X_OK):
+        return None
+    digest = file_digest(path)
+    if not digest or not any(item["path"] == relative and item["digest"] == digest for item in artifacts):
+        return None
+    return argv
+
+
+def changed_artifact(manifest: dict[str, Any], root: Path) -> str | None:
+    for artifact in manifest.get("artifacts", []):
+        path = root / artifact["path"]
+        if path.resolve() != path or not path.is_relative_to(root) or file_digest(path) != artifact["digest"]:
+            return artifact["path"]
+    return None
 
 
 def viewer_is_safe(argv: list[str], root: Path, cwd: Path) -> bool:
@@ -740,6 +984,11 @@ def governed_invocation_is_safe(argv: list[str], root: Path, cwd: Path) -> bool:
             return False
     if argv[:2] == ["isee", "preflight"] and not preflight_outputs_are_safe(values, root, cwd):
         return False
+    if (
+        argv[:2] == ["isee", "preflight"] and cwd != root
+        and any(option not in values for option in GOVERNED_SOURCE_DIRS)
+    ):
+        return False
     for option in spec["evidence_outputs"]:
         given = values.get(option, [])
         if len(given) != 1 or not in_evidence_root(resolve_from(given[0], cwd), root):
@@ -748,19 +997,28 @@ def governed_invocation_is_safe(argv: list[str], root: Path, cwd: Path) -> bool:
         return False
     # Preflight may only read canonical sources, so an agent cannot author its own PROCEED.
     for option, directory in GOVERNED_SOURCE_DIRS.items():
-        for value in values.get(option, []):
-            if not is_within(resolve_from(value, cwd), root / directory):
+        default = [directory] if argv[:2] == ["isee", "preflight"] else []
+        for value in values.get(option, default):
+            if not resolve_from(value, cwd).is_relative_to(root / directory):
                 return False
     return True
 
 
-def allowed_cli_call(command: str, root: Path, cwd: Path) -> bool:
-    segments = split_shell(command)
+def allowed_shell_segments(segments: list[list[str]] | None, root: Path, cwd: Path, tool: str) -> bool:
+    if segments and any(argv[:2] == ["isee", "run"] for argv in segments):
+        if tool != "bash" or len(segments) != 1 or cwd != root or not run_paths_safe(root):
+            return False
+        try:
+            parse_run_args(segments[0][2:])
+        except IseeError:
+            return False
+        # The command can prepare a plan, but only executes after checking authorization.
+        return True
     return bool(segments) and all(segment_is_safe(argv, root, cwd) for argv in segments)
 
 
 def allowed_manifest_runner(command: str, root: Path) -> bool:
-    if not governance_status(root)["authorized"]:
+    if not run_paths_safe(root) or not governance_status(root)["authorized"]:
         return False
     argv = safe_shell_argv(command)
     if not argv:
@@ -769,7 +1027,8 @@ def allowed_manifest_runner(command: str, root: Path) -> bool:
         manifest = read_json(root / ".github/isee/execution-manifest.json")
     except IseeError:
         return False
-    if manifest.get("schema_version") != MANIFEST_SCHEMA:
+    preflight = read_optional_json(root / ".github/isee/preflight.json")
+    if not preflight or not preflight.get("manifest_digest") or manifest.get("schema_version") != MANIFEST_SCHEMA:
         return False
     entry_point = manifest.get("entry_point")
     if not isinstance(entry_point, dict):
@@ -782,10 +1041,13 @@ def allowed_manifest_runner(command: str, root: Path) -> bool:
     return (
         expected_argv == argv
         and Path(argv[0]).name == runner
+        and pinned_executable(expected, manifest.get("artifacts", []), root) is not None
+        and changed_artifact(manifest, root) is None
     )
 
 
 def permission_request_allows(payload: dict[str, Any], root: Path) -> bool:
+    root = root.resolve()
     tool_name = payload.get("toolName")
     tool_args = payload.get("toolArgs")
     if not isinstance(tool_name, str) or not isinstance(tool_args, dict):
@@ -799,7 +1061,11 @@ def permission_request_allows(payload: dict[str, Any], root: Path) -> bool:
         command = tool_args.get("command")
         if not isinstance(command, str):
             return False
-        return allowed_cli_call(command, root, cwd) or allowed_manifest_runner(command, root)
+        segments = split_shell(command)
+        return allowed_shell_segments(segments, root, cwd, normalized_name) or (
+            normalized_name == "bash" and cwd == root and segments is not None
+            and len(segments) == 1 and allowed_manifest_runner(command, root)
+        )
     if normalized_name in WRITE_TOOL_NAMES:
         if not governance_status(root)["authorized"]:
             return False
@@ -823,6 +1089,7 @@ def defaults_write_requested(payload: dict[str, Any]) -> bool:
 
 
 def safe_governance_call(payload: dict[str, Any], root: Path) -> bool:
+    root = root.resolve()
     tool_name = payload.get("toolName")
     tool_args = payload.get("toolArgs")
     if not isinstance(tool_name, str) or tool_name.casefold() not in SHELL_TOOL_NAMES:
@@ -831,7 +1098,9 @@ def safe_governance_call(payload: dict[str, Any], root: Path) -> bool:
         return False
     cwd_value = payload.get("cwd")
     cwd = Path(cwd_value).resolve() if isinstance(cwd_value, str) else root
-    return is_within(cwd, root) and allowed_cli_call(tool_args["command"], root, cwd)
+    return is_within(cwd, root) and allowed_shell_segments(
+        split_shell(tool_args["command"]), root, cwd, tool_name.casefold(),
+    )
 
 
 def shell_command(payload: dict[str, Any]) -> str | None:
@@ -856,10 +1125,13 @@ def touches_generated_state(payload: dict[str, Any], root: Path) -> bool:
     command = shell_command(payload)
     if command is not None:
         cwd_value = payload.get("cwd")
+        root = root.resolve()
         cwd = Path(cwd_value).resolve() if isinstance(cwd_value, str) else root
         segments = split_shell(command)
         if segments is None:
             return bool(STATE_PATH_PATTERN.search(command))
+        if allowed_shell_segments(segments, root, cwd, payload["toolName"].casefold()):
+            return False
         state_dir = (root / ".github/isee").resolve()
         for argv in segments:
             if segment_is_safe(argv, root, cwd):
@@ -908,6 +1180,26 @@ def pre_tool_use_decision(payload: dict[str, Any], root: Path) -> dict[str, str]
         return None
     outcome = status["outcome"]
     is_safe_governance_call = safe_governance_call(payload, root)
+    if not status["intent_coverage_complete"] and not is_safe_governance_call:
+        tool_name = payload.get("toolName")
+        normalized_name = tool_name.casefold() if isinstance(tool_name, str) else ""
+        if normalized_name in {"read", "read_file", "search", "grep", "glob"}:
+            return None
+        if normalized_name not in WRITE_TOOL_NAMES | SHELL_TOOL_NAMES:
+            return {
+                "permissionDecision": "ask",
+                "permissionDecisionReason": (
+                    "Active Intent has uncovered execution-control references; review ADRP implementation "
+                    "references and the selected ASRP controls before proceeding."
+                ),
+            }
+        return {
+            "permissionDecision": "deny",
+            "permissionDecisionReason": (
+                "Active Intent has uncovered execution-control references; review ADRP implementation "
+                "references and the selected ASRP controls."
+            ),
+        }
     if outcome == "NEVER" and not is_safe_governance_call:
         return {
             "permissionDecision": "deny",
@@ -932,6 +1224,7 @@ def project(
     manifest: dict[str, Any],
     output_dir: Path,
     instructions_path: Path,
+    coverage: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     fail(resolution.get("schema_version") == RESOLUTION_SCHEMA, "unsupported ADRP resolution")
     fail(manifest.get("schema_version") == MANIFEST_SCHEMA, "unsupported execution manifest")
@@ -940,7 +1233,7 @@ def project(
     context_path = output_dir / "context.md"
     atomic_write_json(intent_path, resolution)
     atomic_write_json(manifest_path, manifest)
-    atomic_write_text(context_path, render_context(resolution, manifest))
+    atomic_write_text(context_path, render_context(resolution, manifest, coverage))
     context_ref = context_path.as_posix()
     manifest_ref = manifest_path.as_posix()
     atomic_write_text(instructions_path, render_instructions(context_ref, manifest_ref))
@@ -1000,17 +1293,28 @@ def command_project(args: argparse.Namespace) -> dict[str, Any]:
 
 def command_preflight(args: argparse.Namespace) -> dict[str, Any]:
     as_of = args.as_of or utc_now()
-    run_json("adrp", ["verify-set", *args.decisions])
+    root = project_root()
+    decisions = args.decisions or [".github/decisions"]
+    structures = args.structures or [".github/structures"]
+    sources = [*decisions, *structures]
+    fail(args.scope.strip(), "preflight requires an explicit, non-empty scope")
+    fail(args.action.strip(), "preflight requires an explicit, non-empty action")
+    before = source_digests(sources, root)
+    sources_governed = complete_governance_sources(before, root)
+    historical = args.as_of is not None
+    verification = run_json("adrp", ["verify-set", *decisions])
+    fail(verification.get("valid"), "ADRP set verification failed")
     resolution = run_json(
         "adrp",
-        ["resolve", *args.decisions, "--scope", args.scope, "--as-of", as_of],
+        ["resolve", *decisions, "--scope", args.scope, "--as-of", as_of],
     )
     fail(resolution.get("active"), "no active ADRP Intent resolved")
+    fail(not resolution.get("errors"), "ADRP resolution contains errors")
     autonomy = run_json(
         "adrp",
         [
             "autonomy",
-            *args.decisions,
+            *decisions,
             "--scope",
             args.scope,
             "--action",
@@ -1021,27 +1325,38 @@ def command_preflight(args: argparse.Namespace) -> dict[str, Any]:
     )
     manifest_output = Path(args.output_dir) / "execution-manifest.json"
     manifest_output.parent.mkdir(parents=True, exist_ok=True)
-    run_json(
-        "asrp",
-        [
-            "compile",
-            *args.structures,
-            "--scope",
-            args.scope,
-            "--entry-point",
-            args.entry_point,
-            "--as-of",
-            as_of,
-            "--output",
-            str(manifest_output),
-        ],
+    # ASRP creates immutable output; only ISEE's generated projection is replaceable.
+    with tempfile.TemporaryDirectory(prefix=".compile-", dir=manifest_output.parent) as temporary:
+        compiled = Path(temporary) / "manifest.json"
+        resolved = Path(temporary) / "intent.json"
+        atomic_write_json(resolved, resolution)
+        run_json(
+            "asrp",
+            [
+                "compile", *structures, "--scope", args.scope, "--entry-point",
+                args.entry_point, "--as-of", as_of, "--intent-resolution", str(resolved),
+                "--output", str(compiled),
+            ],
+        )
+        manifest = read_json(compiled)
+    expected = {binding_key(item, "intent") for item in resolution["active"]}
+    actual = [binding_key(item, "intent") for item in manifest["intent_bindings"]]
+    fail(len(actual) == len(expected) and set(actual) == expected, "manifest does not bind all scoped active ADRP Intent")
+    fail(
+        "unreadable" not in before.values() and source_digests(sources, root) == before,
+        "governance sources changed or could not be read during preflight; retry",
     )
-    manifest = read_json(manifest_output)
+    coverage = intent_control_coverage(resolution, manifest, root)
+    fail(
+        "unreadable" not in before.values() and source_digests(sources, root) == before,
+        "governance sources changed or could not be read during preflight; retry",
+    )
     projected = project(
         resolution,
         manifest,
         Path(args.output_dir),
         Path(args.instructions),
+        coverage,
     )
     result = {
         "schema_version": "isee-preflight/v1",
@@ -1049,13 +1364,24 @@ def command_preflight(args: argparse.Namespace) -> dict[str, Any]:
         "scope": args.scope,
         "action": args.action,
         "autonomy": autonomy,
-        "permitted_without_confirmation": autonomy.get("outcome") == "PROCEED",
+        "intent_coverage": coverage,
+        "permitted_without_confirmation": (
+            sources_governed and not historical and coverage["complete"]
+            and autonomy.get("outcome") == "PROCEED"
+        ),
+        "sources_governed": sources_governed,
+        "historical": historical,
         "projection": projected,
         "manifest_fingerprint": manifest["integrity"]["manifest_fingerprint"],
-        "sources": source_digests([*args.decisions, *args.structures], project_root()),
+        "scoped_intent": manifest["intent_bindings"],
+        "sources": before,
+        "manifest_digest": "sha256:" + hashlib.sha256(json_text(manifest).encode("utf-8")).hexdigest(),
     }
     atomic_write_json(Path(args.output_dir) / "preflight.json", result)
     if args.require_proceed:
+        fail(sources_governed, "--require-proceed needs the complete canonical governance directories")
+        fail(not historical, "--require-proceed cannot use a historical preflight")
+        fail(coverage["complete"], "--require-proceed needs complete Intent control coverage; review ADRP implementation references and ASRP controls")
         fail(result["permitted_without_confirmation"], f"autonomy outcome is {autonomy.get('outcome')}")
     return result
 
@@ -1070,6 +1396,235 @@ def binding_key(value: dict[str, Any], kind: str) -> tuple[Any, ...]:
     )
 
 
+def check_plan(manifest: dict[str, Any], root: Path) -> list[tuple[dict, str, list[dict]]]:
+    gates = {item["gate_id"]: item for item in manifest["gates"]}
+    elements = {item["element_id"]: item for item in manifest["elements"]}
+    artifacts = manifest["artifacts"]
+    plan = []
+    for gate_id in manifest["entry_point"]["required_gates"]:
+        gate = gates[gate_id]
+        commands = [
+            elements[ref]["properties"]["isee_check"]
+            for ref in gate["element_refs"]
+            if ref in elements
+            and elements[ref]["element_type"] == "control-gate"
+            and "isee_check" in elements[ref]["properties"]
+        ]
+        fail(len(commands) == 1, f"gate {gate_id} needs one ASRP control-gate isee_check; use its external workflow")
+        fail(pinned_executable(commands[0], artifacts, root), f"gate {gate_id} needs a matching local executable artifact")
+        requirements = [item for item in manifest["evidence_requirements"] if gate_id in item["gate_refs"]]
+        fail(
+            all(
+                item["evidence_type"] == "assessment"
+                and set(item["artifact_roles"]) <= {"report"}
+                and item["gate_refs"] == [gate_id]
+                for item in requirements
+            ),
+            f"gate {gate_id} has Evidence requirements that need external capture",
+        )
+        plan.append((gate, commands[0], requirements))
+    fail(plan, "no required gates; use the external execution workflow")
+    fail(
+        all(item["gate_refs"] for item in manifest["evidence_requirements"]),
+        "this entry point has Evidence requirements that need external capture",
+    )
+    return plan
+
+
+def evidence_sources(manifest: dict[str, Any], sources: dict[str, str], root: Path) -> list[str]:
+    files = sorted({file for source in sources for file in source_files(root / source)})
+    arguments = []
+    for kind, option, directory, schema, bindings in (
+        ("intent", "--decision", ".github/decisions", "ape-decision-record/v1", manifest["intent_bindings"]),
+        ("structure", "--structure", ".github/structures", "ape-structure-record/v1", manifest["structure_bindings"]),
+    ):
+        remaining = {binding_key(item, kind)[:3] for item in bindings}
+        key = "decision_id" if kind == "intent" else "structure_id"
+        for path in files:
+            if not path.is_relative_to(root / directory) or path.suffix != ".json":
+                continue
+            record = read_optional_json(path)
+            if record is None or record.get("schema_version") != schema:
+                continue
+            identity = (record.get(key), record.get("record_id"), record.get("record_version"))
+            if identity in remaining:
+                arguments.extend([option, str(path)])
+                remaining.remove(identity)
+        fail(not remaining, f"canonical {kind} records for the manifest bindings were not found")
+    return arguments
+
+
+def verify_check_inputs(root: Path, preflight: dict[str, Any], manifest: dict[str, Any]) -> None:
+    fail(run_paths_safe(root), "ISEE run requires non-symlink governance paths")
+    fail(
+        read_json(root / ".github/isee/preflight.json") == preflight
+        and read_json(root / ".github/isee/execution-manifest.json") == manifest
+        and governance_status(root)["authorized"],
+        "the authorized ISEE plan changed during the run; rerun preflight",
+    )
+    changed = changed_artifact(manifest, root)
+    fail(changed is None, f"manifest artifact is missing or changed: {changed}")
+
+
+def observe_check(argv: list[str], root: Path) -> dict[str, Any]:
+    report: dict[str, Any] = {"command": argv, "exit_code": None, "result": "error"}
+    try:
+        process = subprocess.run(
+            argv, cwd=root, stdin=subprocess.DEVNULL, capture_output=True,
+            text=True, errors="replace", timeout=120, check=False,
+        )
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        report["error"] = str(exc)
+        return report
+    report.update(exit_code=process.returncode, stdout=process.stdout, stderr=process.stderr)
+    try:
+        payload = json.loads(process.stdout)
+    except json.JSONDecodeError:
+        return report
+    if isinstance(payload, dict):
+        if payload.get("passed") is True and process.returncode == 0:
+            report["result"] = "passed"
+        elif payload.get("passed") is False and process.returncode >= 0:
+            report["result"] = "failed"
+    return report
+
+
+def run_gate(
+    root: Path, output: Path, preflight: dict[str, Any], manifest: dict[str, Any],
+    gate: dict, command: str, requirements: list[dict], sources: list[str],
+) -> tuple[dict[str, Any], list[dict]]:
+    verify_check_inputs(root, preflight, manifest)
+    argv = pinned_executable(command, manifest["artifacts"], root)
+    gate_id = gate["gate_id"]
+    fail(argv, f"gate executable changed: {gate_id}")
+    observed = observe_check(argv, root)
+    report = output / "report.json"
+    fail(output.resolve() == output, "gate output directory changed during execution")
+    atomic_write_json(report, {
+        **observed, "gate_id": gate_id, "manifest_fingerprint": preflight["manifest_fingerprint"],
+    })
+    verify_check_inputs(root, preflight, manifest)
+    records, evidence_paths = [], []
+    for index, requirement in enumerate(requirements or [{"subject": gate_id, "criteria_refs": []}], 1):
+        path = output / f"evidence-{index}.json"
+        result = observed["result"]
+        arguments = [
+            "new", "--type", "assessment", f"--subject={requirement['subject']}",
+            f"--claim=Gate {gate_id} reported {result}", f"--summary=See {report.relative_to(root)}",
+            "--result", result, "--producer", "ISEE", "--producer-version", VERSION,
+            "--identity", "isee:local", f"--method={command}", "--method-version", "1",
+            f"--environment={preflight['scope']}", f"--target={manifest['entry_point']['entry_point_id']}",
+            f"--correlation=manifest_fingerprint={preflight['manifest_fingerprint']}",
+            f"--correlation=gate_id={gate_id}", "--artifact", str(report), "--artifact-role", "report",
+            f"--correlation=evidence_requirement_id={requirement['requirement_id']}",
+            "--artifact-root", str(root), "--output", str(path), *sources,
+            *(f"--criteria-ref={ref}" for ref in requirement["criteria_refs"]),
+            *(f"--policy-ref={ref}" for ref in gate["policy_refs"]),
+            f"--control-ref={gate_id}",
+        ]
+        run_json("aerp", arguments, cwd=root)
+        fail(
+            run_json("aerp", ["verify", str(path), "--artifact-root", str(root)], cwd=root).get("valid"),
+            f"Evidence verification failed for gate {gate_id}",
+        )
+        record = read_json(path)
+        for kind, field, manifest_field in (
+            ("intent", "decision_bindings", "intent_bindings"),
+            ("structure", "structure_bindings", "structure_bindings"),
+        ):
+            fail(
+                {binding_key(item, kind) for item in record[field]}
+                == {binding_key(item, kind) for item in manifest[manifest_field]},
+                f"{kind} Evidence bindings do not match the manifest",
+            )
+        records.append(record)
+        evidence_paths.append(str(path.relative_to(root)))
+    return {
+        "gate_id": gate_id, "mode": gate["mode"], "result": observed["result"],
+        "report": str(report.relative_to(root)), "evidence": evidence_paths,
+    }, records
+
+
+def command_run(args: argparse.Namespace) -> dict[str, Any]:
+    root = project_root()
+    fail(Path.cwd().resolve() == root, "run `isee run` from the repository root")
+    fail(run_paths_safe(root), "ISEE run requires non-symlink governance paths")
+    state = root / ".github/isee"
+    preflight = read_optional_json(state / "preflight.json")
+    manifest = read_optional_json(state / "execution-manifest.json")
+    status = governance_status(root)
+    reusable = (
+        status.get("current") and status["sources_governed"] and not status["historical"] and preflight and manifest
+        and manifest["entry_point"]["entry_point_id"] == args.entry_point
+        and (args.scope is None or (preflight["scope"], preflight["action"]) == (args.scope, args.action))
+    )
+    if not reusable:
+        fail(args.scope is not None, "no matching current preflight; rerun with --scope and --action")
+        for directory in GOVERNED_SOURCE_DIRS.values():
+            source = root / directory
+            fail(source.is_dir() and canonical_source(source, source), f"expected canonical sources in {directory}")
+        command_preflight(argparse.Namespace(
+            decisions=None, structures=None, scope=args.scope,
+            action=args.action, entry_point=args.entry_point, as_of=None, require_proceed=False,
+            output_dir=".github/isee", instructions=".github/instructions/isee.instructions.md",
+        ))
+        status = governance_status(root)
+        preflight = read_json(state / "preflight.json")
+        manifest = read_json(state / "execution-manifest.json")
+    fail(
+        manifest["entry_point"]["entry_point_id"] == args.entry_point
+        and (args.scope is None or (preflight["scope"], preflight["action"]) == (args.scope, args.action)),
+        "the requested plan was replaced during preflight; retry",
+    )
+    if (
+        status["current"] and status["sources_governed"]
+        and status["intent_coverage_complete"]
+        and status["outcome"] in ASK_OUTCOMES and not status["approved"]
+    ):
+        check_plan(manifest, root)
+    if not status["authorized"]:
+        message = status_summary(status)
+        if not status["sources_governed"]:
+            message += "; ISEE run requires canonical governance sources"
+        if not status["intent_coverage_complete"]:
+            message += "; review the ratified Intent contract and selected ASRP gates"
+        raise IseeError(message)
+    verify_check_inputs(root, preflight, manifest)
+    plan = check_plan(manifest, root)
+    sources = evidence_sources(manifest, preflight["sources"], root)
+    output = Path(tempfile.mkdtemp(prefix="checks-", suffix="-run", dir=state))
+    gates, records = [], []
+    try:
+        for index, (gate, command, requirements) in enumerate(plan, 1):
+            outcome, captured = run_gate(
+                root, output / str(index), preflight, manifest, gate, command, requirements, sources,
+            )
+            gates.append(outcome)
+            records.extend(captured)
+            if outcome["mode"] == "blocking" and outcome["result"] != "passed":
+                break
+        verify_check_inputs(root, preflight, manifest)
+        # A later gate must not invalidate an earlier report used for evaluation.
+        for gate in gates[:-1]:
+            for path in gate["evidence"]:
+                verified = run_json("aerp", ["verify", str(root / path), "--artifact-root", str(root)], cwd=root)
+                fail(verified.get("valid") and read_json(root / path) in records,
+                     f"Evidence changed after gate {gate['gate_id']}")
+    except IseeError as exc:
+        raise IseeError(f"{exc}; run artifacts: {output.relative_to(root)}") from exc
+    evaluation = evaluate_records(
+        manifest, records, match_gates=True, intent_coverage=preflight["intent_coverage"],
+    )
+    result = {
+        "valid": evaluation["valid"] and len(gates) == len(plan)
+        and not any(gate["mode"] == "blocking" and gate["result"] != "passed" for gate in gates),
+        "output": str(output.relative_to(root)), "gates": gates, "evaluation": evaluation,
+    }
+    fail(output.resolve() == output, "run output directory changed during execution")
+    atomic_write_json(output / "evaluation.json", result)
+    return result
+
+
 def command_evaluate(args: argparse.Namespace) -> dict[str, Any]:
     manifest = read_json(Path(args.manifest))
     fail(manifest.get("schema_version") == MANIFEST_SCHEMA, "unsupported execution manifest")
@@ -1077,7 +1632,37 @@ def command_evaluate(args: argparse.Namespace) -> dict[str, Any]:
     fail(evidence.get("schema_version") in {AERP_RECORD_SCHEMA, AERP_BUNDLE_SCHEMA}, "unsupported AERP evidence")
     run_json("aerp", ["validate", args.evidence])
     records = [evidence] if evidence["schema_version"] == AERP_RECORD_SCHEMA else evidence["records"]
+    intent_coverage = None
+    if manifest.get("intent_bindings"):
+        fail(args.preflight, "evaluating evidence for active Intent requires --preflight")
+        preflight = read_json(Path(args.preflight))
+        integrity = manifest.get("integrity")
+        fingerprint = integrity.get("manifest_fingerprint") if isinstance(integrity, dict) else None
+        fail(
+            preflight.get("manifest_fingerprint") == fingerprint
+            and preflight.get("manifest_digest") == file_digest(Path(args.manifest)),
+            "preflight does not match the manifest; rerun isee preflight",
+        )
+        intent_coverage = preflight.get("intent_coverage")
+        fail(
+            isinstance(intent_coverage, dict) and intent_coverage.get("complete") is True,
+            "preflight has incomplete Intent execution-contract coverage",
+        )
+        expected = {binding_key(item, "intent") for item in manifest["intent_bindings"]}
+        decisions = intent_coverage.get("decisions", [])
+        recorded = {
+            binding_key(item["intent_binding"], "intent")
+            for item in decisions
+            if isinstance(item, dict) and isinstance(item.get("intent_binding"), dict)
+        }
+        fail(recorded == expected, "preflight Intent contracts do not match the manifest bindings")
+    return evaluate_records(manifest, records, intent_coverage=intent_coverage)
 
+
+def evaluate_records(
+    manifest: dict[str, Any], records: list[dict[str, Any]], *, match_gates: bool = False,
+    intent_coverage: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     evidence_intent = {
         binding_key(item, "intent")
         for record in records
@@ -1104,6 +1689,10 @@ def command_evaluate(args: argparse.Namespace) -> dict[str, Any]:
                 and record["claim"]["result"] in requirement["required_results"]
                 and set(requirement["artifact_roles"]) <= artifact_roles
                 and set(requirement["criteria_refs"]) <= set(record["claim"]["criteria_refs"])
+                and (
+                    not match_gates
+                    or record["environment"]["correlation_ids"].get("gate_id") in requirement["gate_refs"]
+                )
             ):
                 matches.append(record["evidence_id"])
         requirements.append(
@@ -1113,7 +1702,49 @@ def command_evaluate(args: argparse.Namespace) -> dict[str, Any]:
                 "matching_evidence_ids": matches,
             }
         )
-    valid = not missing_intent and not missing_structure and all(item["satisfied"] for item in requirements)
+    contract_obligations = []
+    if intent_coverage is not None:
+        for decision in intent_coverage.get("decisions", []):
+            for control in decision.get("controls", []):
+                requirement = next(
+                    (item for item in manifest["evidence_requirements"]
+                     if item["requirement_id"] == control["evidence_requirement_id"]),
+                    None,
+                )
+                expected_binding = binding_key(decision["intent_binding"], "intent")
+                matching = [
+                    record for record in records
+                    for record_binding in record["decision_bindings"]
+                    if binding_key(record_binding, "intent") == expected_binding
+                ]
+                correlation_fingerprint = manifest["integrity"]["manifest_fingerprint"]
+                matched = any(
+                    record["claim"]["result"] == control["required_result"]
+                    and record["environment"]["correlation_ids"].get("gate_id") == control["gate_id"]
+                    and record["environment"]["correlation_ids"].get("evidence_requirement_id")
+                    == control["evidence_requirement_id"]
+                    and record["environment"]["correlation_ids"].get("manifest_fingerprint")
+                    == correlation_fingerprint
+                    and requirement is not None
+                    and record["evidence_type"] == requirement["evidence_type"]
+                    and record["subject"]["name"].casefold() == requirement["subject"].casefold()
+                    and set(requirement["criteria_refs"]) <= set(record["claim"]["criteria_refs"])
+                    and set(requirement["artifact_roles"])
+                    <= {artifact["role"] for artifact in record["artifacts"]}
+                    for record in matching
+                )
+                contract_obligations.append({
+                    "decision_id": decision["decision_id"],
+                    "gate_id": control["gate_id"],
+                    "evidence_requirement_id": control["evidence_requirement_id"],
+                    "required_result": control["required_result"],
+                    "satisfied": matched,
+                })
+    valid = (
+        not missing_intent and not missing_structure
+        and all(item["satisfied"] for item in requirements)
+        and all(item["satisfied"] for item in contract_obligations)
+    )
     return {
         "schema_version": "isee-evaluation/v1",
         "valid": valid,
@@ -1127,11 +1758,13 @@ def command_evaluate(args: argparse.Namespace) -> dict[str, Any]:
             for item in missing_structure
         ],
         "requirements": requirements,
+        "intent_contract_obligations": contract_obligations,
     }
 
 
 def command_doctor(_: argparse.Namespace) -> dict[str, Any]:
     tools = {}
+    compatible = True
     for name in ("adrp", "asrp", "aerp"):
         path = command_path(name)
         process = subprocess.run([path, "--version"], text=True, capture_output=True, check=False)
@@ -1141,7 +1774,17 @@ def command_doctor(_: argparse.Namespace) -> dict[str, Any]:
             "version": process.stdout.strip(),
             "error": process.stderr.strip() or None,
         }
-    return {"healthy": all(item["available"] for item in tools.values()), "tools": tools}
+        if name == "asrp" and process.returncode == 0:
+            version = re.fullmatch(r"asrp (\d+)\.(\d+)\.(\d+)", process.stdout.strip())
+            if not version or tuple(map(int, version.groups())) < MINIMUM_ASRP_VERSION:
+                compatible = False
+                tools[name]["error"] = "scoped Intent requires ASRP 0.2.0 or later; update via isee-setup"
+        if name == "adrp" and process.returncode == 0:
+            version = re.fullmatch(r"adrp (\d+)\.(\d+)\.(\d+)", process.stdout.strip())
+            if not version or tuple(map(int, version.groups())) < MINIMUM_ADRP_VERSION:
+                compatible = False
+                tools[name]["error"] = "ratified execution contracts require ADRP 0.2.0 or later; update via isee-setup"
+    return {"healthy": compatible and all(item["available"] for item in tools.values()), "tools": tools}
 
 
 def plugin_hook_deferred(args: argparse.Namespace, root: Path) -> bool:
@@ -1173,10 +1816,11 @@ def session_context(root: Path) -> str | None:
         return None
     lines = ["# ISEE session status", "", status_summary(status), ""]
     context = root / ".github/isee/context.md"
-    if status["present"] and context.is_file():
+    if status["present"] and status["current"] and status["sources_governed"] and not status["historical"] and context.is_file():
         lines.extend([context.read_text(encoding="utf-8"), ""])
     lines.append(
-        "Use `isee status --summary` to recheck. Run `isee doctor` only when an ISEE command fails."
+        "Reuse a matching current scope, action, and entry point. For declared local checks, "
+        "use the isee-execute skill instead of separate check and Evidence commands."
     )
     return "\n".join(lines)
 
@@ -1206,6 +1850,12 @@ def command_approve(args: argparse.Namespace) -> dict[str, Any]:
     status = governance_status(root)
     fail(status["present"], "no ISEE preflight to approve; run `isee preflight` first")
     fail(status["current"], "the ISEE preflight is stale; rerun `isee preflight` before approving")
+    fail(
+        status["intent_coverage_complete"],
+        "active Intent has uncovered execution-control references; review ADRP implementation references and ASRP controls",
+    )
+    fail(status["sources_governed"], "approval requires the complete .github/decisions and .github/structures directories")
+    fail(not status["historical"], "historical ISEE preflight is for inspection only")
     fail(status["outcome"] != "NEVER", "a NEVER autonomy outcome cannot be approved")
     fail(
         status["outcome"] in ASK_OUTCOMES,
@@ -1221,6 +1871,7 @@ def command_approve(args: argparse.Namespace) -> dict[str, Any]:
         "scope": preflight.get("scope"),
         "outcome": status["outcome"],
         "manifest_fingerprint": preflight.get("manifest_fingerprint"),
+        "manifest_digest": preflight.get("manifest_digest"),
         "sources": preflight.get("sources"),
     }
     atomic_write_json(root / ".github/isee/approval.json", approval)
@@ -1238,15 +1889,20 @@ def preflight_summary(result: dict[str, Any]) -> str:
         [
             f"ISEE: {outcome}",
             f"entry {entry.get('entry_point_id')} via {entry.get('runner')}",
+            f"{len(manifest['intent_bindings'])} active Intent record(s)",
             f"{len(gates)} gate(s), {blocking} blocking",
             f"{len(requirements)} evidence requirement(s)",
             f"manifest {str(result['manifest_fingerprint'])[:19]}…",
         ]
     )
-    if outcome in ASK_OUTCOMES:
-        line += " → ask a human to run `isee approve`"
-    elif outcome == "NEVER":
+    if outcome == "NEVER":
         line += " → do not execute"
+    elif result.get("historical") or not result.get("sources_governed", True):
+        line += " → inspection only; rerun with the default sources and current time"
+    elif not result.get("intent_coverage", {}).get("complete", False):
+        line += " → review the ratified Intent contract and selected ASRP gates"
+    elif outcome in ASK_OUTCOMES:
+        line += " → ask a human to run `isee approve`"
     return line
 
 
@@ -1264,7 +1920,51 @@ def evaluation_summary(result: dict[str, Any]) -> str:
         parts.append(f"{len(result['missing_intent_bindings'])} missing Intent binding(s)")
     if result["missing_structure_bindings"]:
         parts.append(f"{len(result['missing_structure_bindings'])} missing Structure binding(s)")
+    unmet_contracts = [
+        item for item in result.get("intent_contract_obligations", []) if not item["satisfied"]
+    ]
+    if unmet_contracts:
+        parts.append(f"{len(unmet_contracts)} Intent control obligation(s) unmet")
     return " · ".join(parts)
+
+
+def run_summary(result: dict[str, Any]) -> str:
+    parts = ["ISEE run: " + ("VALID" if result["valid"] else "INVALID")]
+    parts.extend(f"{gate['gate_id']}: {gate['result']}" for gate in result["gates"])
+    unmet = [item["requirement_id"] for item in result["evaluation"]["requirements"] if not item["satisfied"]]
+    if unmet:
+        parts.append("unmet: " + ", ".join(unmet))
+    parts.append(result["output"])
+    return " · ".join(parts)
+
+
+def add_run_arguments(command: argparse.ArgumentParser) -> None:
+    command.add_argument("--entry-point", default=DEFAULT_ENTRY_POINT, help="Defaults to repository-development")
+    command.add_argument("--scope", help="Scope for a new preflight")
+    command.add_argument("--action", help="Exact user action for a new preflight")
+    command.add_argument("--summary", action="store_true", help="Print one status line instead of JSON")
+
+
+def validate_run_args(args: argparse.Namespace) -> argparse.Namespace:
+    fail((args.scope is None) == (args.action is None), "use --scope and --action together")
+    fail(
+        all(value is None or value.strip() for value in (args.entry_point, args.scope, args.action)),
+        "run arguments must not be empty",
+    )
+    return args
+
+
+def parse_run_args(argv: list[str]) -> argparse.Namespace:
+    names = [token.partition("=")[0] for token in argv if token.startswith("--")]
+    fail(len(names) == len(set(names)) and "--" not in names, "run options must be exact and not repeated")
+    command = argparse.ArgumentParser(allow_abbrev=False, exit_on_error=False, add_help=False)
+    add_run_arguments(command)
+    try:
+        args, unknown = command.parse_known_args(argv)
+    except argparse.ArgumentError as exc:
+        raise IseeError(str(exc)) from exc
+    fail(not unknown and args.entry_point is not None, "invalid run arguments")
+    return validate_run_args(args)
 
 
 def emit(value: dict[str, Any]) -> None:
@@ -1283,6 +1983,9 @@ def parser() -> argparse.ArgumentParser:
     init = commands.add_parser("init", help="Scaffold ISEE repository directories and Copilot instructions")
     init.add_argument("--repository", default=".")
 
+    git_hook = commands.add_parser("git-hook", help="Opt in to staged Git pre-commit gates")
+    git_hook.add_argument("operation", choices=("install", "uninstall", "check"))
+
     project_parser = commands.add_parser("project", help="Project resolved Intent and Structure into Copilot context")
     project_parser.add_argument("--intent-resolution", required=True)
     project_parser.add_argument("--manifest", required=True)
@@ -1290,10 +1993,10 @@ def parser() -> argparse.ArgumentParser:
     project_parser.add_argument("--instructions", default=".github/instructions/isee.instructions.md")
 
     preflight = commands.add_parser("preflight", help="Resolve Intent, compile Structure, and generate Copilot context")
-    preflight.add_argument("--decisions", action="append", required=True)
-    preflight.add_argument("--structures", action="append", required=True)
+    preflight.add_argument("--decisions", action="append", help="Defaults to .github/decisions")
+    preflight.add_argument("--structures", action="append", help="Defaults to .github/structures")
     preflight.add_argument("--scope", required=True)
-    preflight.add_argument("--entry-point", required=True)
+    preflight.add_argument("--entry-point", default=DEFAULT_ENTRY_POINT, help="Defaults to repository-development")
     preflight.add_argument("--action", required=True)
     preflight.add_argument("--as-of")
     preflight.add_argument("--output-dir", default=".github/isee")
@@ -1301,9 +2004,12 @@ def parser() -> argparse.ArgumentParser:
     preflight.add_argument("--require-proceed", action="store_true")
     preflight.add_argument("--summary", action="store_true", help="Print one status line instead of JSON")
 
+    add_run_arguments(commands.add_parser("run", help="Preflight and run declared local checks with verified Evidence"))
+
     evaluate = commands.add_parser("evaluate", help="Compare AERP Evidence with an ISEE execution manifest")
     evaluate.add_argument("--manifest", required=True)
     evaluate.add_argument("--evidence", required=True)
+    evaluate.add_argument("--preflight", help="matching ISEE preflight for Intent contract verification")
     evaluate.add_argument("--summary", action="store_true", help="Print one status line instead of JSON")
 
     commands.add_parser("doctor", help="Check ADRP, ASRP, and AERP availability")
@@ -1327,6 +2033,15 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "init":
             emit(command_init(args))
+        elif args.command == "git-hook":
+            if __package__:
+                from .git_hooks import command
+            else:
+                from git_hooks import command
+
+            result = command(args, sys.modules[__name__])
+            if result is not None:
+                emit(result)
         elif args.command == "project":
             emit(command_project(args))
         elif args.command == "preflight":
@@ -1335,6 +2050,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "evaluate":
             result = command_evaluate(args)
             print(evaluation_summary(result)) if args.summary else emit(result)
+            return 0 if result["valid"] else 1
+        elif args.command == "run":
+            result = command_run(validate_run_args(args))
+            print(run_summary(result)) if args.summary else emit(result)
             return 0 if result["valid"] else 1
         elif args.command == "status":
             result = command_status(args)

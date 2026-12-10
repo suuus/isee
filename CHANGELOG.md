@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- Add opt-in `isee git-hook install`, `check`, and `uninstall` for staged
+  pre-commit gates, preserving existing hooks and retaining verified Evidence.
+- Validate ratified Intent-to-control contracts against selected ASRP gates and
+  Evidence requirements; block legacy, unresolved, or mismatched contracts.
+- Update Intent and Structure guidance to distinguish mapped control coverage
+  from natural-language or legal compliance certification.
+
+## 0.3.0 - 2026-12-10
+
+- Bind all scoped active ADRP Intent during preflight without editing Structure.
+  Deliberate exact pins must still match. Requires ASRP 0.2.0 or later.
+- Check declared ADRP implementation references against selected ASRP controls;
+  uncovered controls block approval and execution while allowing reuse of
+  existing gates.
+- Default to the canonical source directories and `repository-development`.
+  Auto-approval requires the full directories; older preflights refresh once.
+- Add standalone `isee run` for declared local checks, verified Evidence,
+  and evaluation. Reuse an approved preflight and pin local check executables.
+
 ## 0.2.1 - 2026-12-10
 
 - Stop the generated-state guard from prompting on files in `*-run` folders

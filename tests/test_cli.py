@@ -43,6 +43,33 @@ def resolution(intent: dict) -> dict:
     }
 
 
+def decision_record(intent: dict, *, evidence_refs: list[str] | None = None) -> dict:
+    return {
+        "schema_version": "ape-decision-record/v1",
+        "decision_id": intent["decision_id"],
+        "record_id": intent["record_id"],
+        "record_version": intent["record_version"],
+        "title": "Require security gate",
+        "decision_statement": "Every change must pass the selected check.",
+        "consequences": {"actions": ["Run the declared gate"]},
+        "implementation": {
+            "policy_refs": [], "artifact_refs": [],
+            "evidence_refs": evidence_refs if evidence_refs is not None else ["TEST-01"],
+        },
+        "execution_contract": {
+            "disposition": "mapped_controls",
+            "controls": [{
+                "gate_id": "tests",
+                "evidence_requirement_id": "TEST-RESULT",
+                "required_result": "passed",
+                "blocking": True,
+            }],
+            "basis": "The selected check is required for this decision.",
+        },
+        "ratification": {"record_fingerprint": intent["record_fingerprint"]},
+    }
+
+
 def manifest(intent: dict, structure: dict) -> dict:
     return {
         "schema_version": "isee-execution-manifest/v1",
@@ -100,7 +127,13 @@ def evidence(intent: dict, structure: dict) -> dict:
         "producer": {"name": "test", "version": "1", "identity": "ci:test", "invocation_id": None},
         "method": {"name": "tests", "version": "1", "parameters_digest": None},
         "timing": {"observed_at": "2026-10-02T14:05:00Z", "valid_from": None, "valid_until": None},
-        "environment": {"name": "ci", "target": "repository", "correlation_ids": {}},
+        "environment": {
+            "name": "ci", "target": "repository",
+            "correlation_ids": {
+                "gate_id": "tests", "evidence_requirement_id": "TEST-RESULT",
+                "manifest_fingerprint": "sha256:" + ("c" * 64),
+            },
+        },
         "decision_bindings": [intent],
         "structure_bindings": [structure],
         "policy_refs": [],
@@ -119,6 +152,27 @@ def evidence(intent: dict, structure: dict) -> dict:
     }
 
 
+def contract_coverage(intent: dict) -> dict:
+    contract = decision_record(intent)["execution_contract"]
+    return {
+        "complete": True,
+        "decisions": [{
+            "decision_id": intent["decision_id"],
+            "intent_binding": intent,
+            "controls": contract["controls"],
+            "covered": True,
+        }],
+    }
+
+
+def write_matching_preflight(path: Path, manifest_path: Path, value: dict, intent: dict) -> None:
+    path.write_text(json.dumps({
+        "manifest_fingerprint": value["integrity"]["manifest_fingerprint"],
+        "manifest_digest": cli.file_digest(manifest_path),
+        "intent_coverage": contract_coverage(intent),
+    }), encoding="utf-8")
+
+
 class CliTest(unittest.TestCase):
     def invoke(self, args: list[str]) -> tuple[int, str, str]:
         stdout = io.StringIO()
@@ -133,6 +187,7 @@ class CliTest(unittest.TestCase):
             code, _, stderr = self.invoke(["init", "--repository", str(root)])
             self.assertEqual(code, 0, stderr)
             self.assertTrue((root / ".github/instructions/isee.instructions.md").is_file())
+
             hook_path = root / ".github/hooks/isee.json"
             hook = json.loads(hook_path.read_text(encoding="utf-8"))
             self.assertIn("permissionRequest", hook["hooks"])
@@ -179,18 +234,198 @@ class CliTest(unittest.TestCase):
             context = Path(projected["context"]).read_text(encoding="utf-8")
             self.assertIn("Require security gate", context)
             self.assertIn("TEST-RESULT", context)
+            instructions = Path(projected["instructions"]).read_text(encoding="utf-8")
+            self.assertIn("proceed without asking again", instructions)
+            self.assertIn("not approval to expand the governed activity", instructions)
+            self.assertIn("Stop on `NEVER`", instructions)
+
+    def test_doctor_requires_adrp_execution_contract_support(self) -> None:
+        versions = {"adrp": "adrp 0.1.0", "asrp": "asrp 0.2.0", "aerp": "aerp 0.1.0"}
+
+        def run(command, **_kwargs):
+            return subprocess.CompletedProcess(command, 0, versions[command[0]], "")
+
+        with patch.object(cli, "command_path", side_effect=lambda name: name), \
+             patch.object(cli.subprocess, "run", side_effect=run):
+            result = cli.command_doctor(None)
+        self.assertFalse(result["healthy"])
+        self.assertIn("ADRP 0.2.0", result["tools"]["adrp"]["error"])
+
+    def test_preflight_passes_scoped_intent_to_compiler_and_rejects_missing_bindings(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            intent = binding("intent")
+            additional = {**binding("intent"), "decision_id": "ADR-SECOND"}
+            value = manifest(intent, binding("structure"))
+            resolved = resolution(intent)
+            resolved["active"].append({
+                **additional, "title": "Second rule", "path": ".github/decisions/second.json",
+            })
+            for active in resolved["active"]:
+                decision_path = root / active["path"]
+                decision_path.parent.mkdir(parents=True, exist_ok=True)
+                decision_path.write_text(json.dumps(decision_record(active)), encoding="utf-8")
+            args = ["preflight", "--scope", "this repository", "--action", "Check changes", "--summary"]
+            omit_binding = False
+
+            def run(name, arguments):
+                if name == "adrp":
+                    self.assertIn(".github/decisions", arguments)
+                    return {
+                        "verify-set": {"valid": True}, "resolve": resolved, "autonomy": {"outcome": "PROCEED"},
+                    }[arguments[0]]
+                self.assertEqual(name, "asrp")
+                self.assertIn(".github/structures", arguments)
+                self.assertEqual(arguments[arguments.index("--entry-point") + 1], "repository-development")
+                self.assertEqual(cli.read_json(Path(arguments[arguments.index("--intent-resolution") + 1])), resolved)
+                output = Path(arguments[arguments.index("--output") + 1])
+                cli.atomic_write_json(output, {**value, "intent_bindings": [intent] if omit_binding else [intent, additional]})
+                return {}
+
+            with contextlib.chdir(root), patch.dict(os.environ, {"COPILOT_PROJECT_DIR": str(root)}):
+                for source in (".github/decisions", ".github/structures"):
+                    Path(source).mkdir(parents=True, exist_ok=True)
+                with patch.object(cli, "run_json", side_effect=run):
+                    code, stdout, stderr = self.invoke(args)
+                    self.assertEqual(code, 0, stderr)
+                    self.assertIn("2 active Intent record(s)", stdout)
+                    self.assertTrue(cli.governance_status(root)["authorized"])
+                    omit_binding = True
+                    code, _, stderr = self.invoke(args)
+                    self.assertEqual(code, 2)
+                    self.assertIn("manifest does not bind all scoped active ADRP Intent", stderr)
+                    self.assertEqual(cli.read_json(root / ".github/isee/execution-manifest.json")["intent_bindings"],
+                                     [intent, additional])
+
+    def test_uncovered_intent_controls_block_authorization_and_run(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            intent = binding("intent")
+            active = resolution(intent)["active"][0]
+            decision_path = root / active["path"]
+            decision_path.parent.mkdir(parents=True, exist_ok=True)
+            decision = decision_record(active)
+            decision["execution_contract"]["controls"][0]["gate_id"] = "SECURITY-REVIEW"
+            decision_path.write_text(json.dumps(decision), encoding="utf-8")
+            value = manifest(intent, binding("structure"))
+
+            def run(name, arguments):
+                if name == "adrp":
+                    return {
+                        "verify-set": {"valid": True}, "resolve": resolution(intent),
+                        "autonomy": {"outcome": "ALWAYS_ASK"},
+                    }[arguments[0]]
+                cli.atomic_write_json(Path(arguments[arguments.index("--output") + 1]), value)
+                return {}
+
+            with contextlib.chdir(root), patch.dict(os.environ, {"COPILOT_PROJECT_DIR": str(root)}):
+                (root / ".github/structures").mkdir(parents=True)
+                with patch.object(cli, "run_json", side_effect=run):
+                    code, stdout, stderr = self.invoke([
+                        "preflight", "--scope", "this repository", "--action", "Check changes", "--summary",
+                    ])
+                self.assertEqual(code, 0, stderr)
+                self.assertIn("review the ratified Intent contract", stdout)
+                preflight = cli.read_json(root / ".github/isee/preflight.json")
+                self.assertFalse(preflight["intent_coverage"]["complete"])
+                status = cli.governance_status(root)
+                self.assertTrue(status["current"])
+                self.assertFalse(status["authorized"])
+                self.assertFalse(status["approved"])
+                context = Path(preflight["projection"]["context"]).read_text(encoding="utf-8")
+                self.assertIn("Uncovered", context)
+                self.assertIn("Every change must pass the selected check.", context)
+                self.assertEqual(self.invoke(["approve"])[0], 2)
+                edit = {"toolName": "bash", "toolArgs": {"command": "make test"}, "cwd": str(root)}
+                self.assertEqual(cli.pre_tool_use_decision(edit, root)["permissionDecision"], "deny")
+                read = {"toolName": "read_file", "toolArgs": {"path": active["path"]}, "cwd": str(root)}
+                self.assertIsNone(cli.pre_tool_use_decision(read, root))
+                self.assertEqual(self.invoke(["run"])[0], 2)
+
+    def test_legacy_intent_without_execution_contract_is_uncovered(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            intent = binding("intent")
+            active = resolution(intent)["active"][0]
+            decision_path = root / active["path"]
+            decision_path.parent.mkdir(parents=True)
+            decision = decision_record(active)
+            decision.pop("execution_contract")
+            decision_path.write_text(json.dumps(decision), encoding="utf-8")
+            coverage = cli.intent_control_coverage(
+                resolution(intent), manifest(intent, binding("structure")), root,
+            )
+            self.assertFalse(coverage["complete"])
+            self.assertTrue(any("execution_contract is missing" in issue for issue in coverage["decisions"][0]["uncovered"]))
+
+    def test_execution_contract_must_match_required_gate_and_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            intent = binding("intent")
+            active = resolution(intent)["active"][0]
+            decision_path = root / active["path"]
+            decision_path.parent.mkdir(parents=True)
+            decision = decision_record(active)
+            decision["execution_contract"]["controls"][0]["gate_id"] = "unselected-gate"
+            decision_path.write_text(json.dumps(decision), encoding="utf-8")
+            coverage = cli.intent_control_coverage(
+                resolution(intent), manifest(intent, binding("structure")), root,
+            )
+            self.assertFalse(coverage["complete"])
+            self.assertTrue(any("not required by the selected entry point" in issue for issue in coverage["decisions"][0]["uncovered"]))
+
+    def test_partial_or_historical_preflight_cannot_authorize_execution(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            intent = binding("intent")
+            value = manifest(intent, binding("structure"))
+            sources = root / ".github/decisions"
+            sources.mkdir(parents=True)
+            active = resolution(intent)["active"][0]
+            decision = root / active["path"]
+            decision.parent.mkdir(parents=True, exist_ok=True)
+            decision.write_text(json.dumps(decision_record(active)))
+            (root / ".github/structures").mkdir()
+
+            def run(name, arguments):
+                if name == "adrp":
+                    return {
+                        "verify-set": {"valid": True}, "resolve": resolution(intent),
+                        "autonomy": {"outcome": "PROCEED"},
+                    }[arguments[0]]
+                cli.atomic_write_json(Path(arguments[arguments.index("--output") + 1]), value)
+                return {}
+
+            with contextlib.chdir(root), patch.dict(os.environ, {"COPILOT_PROJECT_DIR": str(root)}):
+                with patch.object(cli, "run_json", side_effect=run):
+                    for extra, message in [
+                        (["--decisions", str(decision)], "complete canonical governance directories"),
+                        (["--as-of", "2026-10-02T14:00:00Z"], "historical preflight"),
+                    ]:
+                        with self.subTest(extra=extra):
+                            code, _, stderr = self.invoke([
+                                "preflight", "--scope", "this repository", "--action", "Check changes",
+                                "--require-proceed", *extra,
+                            ])
+                            self.assertEqual(code, 2)
+                            self.assertIn(message, stderr)
+                            result = cli.read_json(root / ".github/isee/preflight.json")
+                            self.assertFalse(result["permitted_without_confirmation"])
+                            self.assertFalse(cli.governance_status(root)["authorized"])
 
     def governed_repository(
         self, root: Path, outcome: str = "PROCEED", command: str | None = None
     ) -> dict:
         decisions = root / ".github/decisions"
         decisions.mkdir(parents=True, exist_ok=True)
+        structures = root / ".github/structures"
+        structures.mkdir(exist_ok=True)
         (decisions / "ADR-1.json").write_text('{"v": 1}', encoding="utf-8")
         state = root / ".github/isee"
         state.mkdir(parents=True, exist_ok=True)
         manifest_value = manifest(binding("intent"), binding("structure"))
         if command is not None:
-            manifest_value["entry_point"]["runner"] = command.split()[0]
+            manifest_value["entry_point"]["runner"] = Path(command.split()[0]).name
             manifest_value["entry_point"]["command"] = command
         (state / "execution-manifest.json").write_text(json.dumps(manifest_value), encoding="utf-8")
         (state / "context.md").write_text("# Active ISEE context\n", encoding="utf-8")
@@ -199,7 +434,14 @@ class CliTest(unittest.TestCase):
             "scope": "this repository",
             "autonomy": {"outcome": outcome},
             "manifest_fingerprint": manifest_value["integrity"]["manifest_fingerprint"],
-            "sources": cli.source_digests([str(decisions)], root),
+            "scoped_intent": manifest_value["intent_bindings"],
+            "intent_coverage": {
+                "complete": True,
+                "decisions": [{"decision_id": item["decision_id"], "covered": True}
+                              for item in manifest_value["intent_bindings"]],
+            },
+            "sources": cli.source_digests([str(decisions), str(structures)], root),
+            "manifest_digest": cli.file_digest(state / "execution-manifest.json"),
         }
         (state / "preflight.json").write_text(json.dumps(preflight), encoding="utf-8")
         return manifest_value
@@ -274,6 +516,11 @@ class CliTest(unittest.TestCase):
             self.assertFalse(status["authorized"])
             payload = {"toolName": "bash", "toolArgs": {"command": "python3 evidence/p.py"}, "cwd": str(root)}
             self.assertFalse(cli.permission_request_allows(payload, root))
+            preflight["sources"] = cli.source_digests(
+                [str(root / ".github/decisions/ADR-1.json"), str(root / ".github/structures")], root
+            )
+            preflight_path.write_text(json.dumps(preflight), encoding="utf-8")
+            self.assertFalse(cli.governance_status(root)["authorized"])
 
     def test_read_only_profile_commands_are_strictly_allowlisted(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -389,12 +636,179 @@ class CliTest(unittest.TestCase):
 
     def test_permission_hook_only_allows_manifest_runner_command(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            self.governed_repository(root, command="catalogue-gate check")
-            payload = {"toolName": "bash", "toolArgs": {"command": "catalogue-gate check"}, "cwd": str(root)}
-            self.assertTrue(cli.permission_request_allows(payload, root))
-            payload["toolArgs"]["command"] = "catalogue-gate check && echo bypass"
+            root = Path(directory).resolve()
+            runner = root / "catalogue-gate"
+            runner.write_text("#!/bin/sh\nexit 0\n")
+            runner.chmod(0o700)
+            command = "./catalogue-gate check"
+            manifest_value = self.governed_repository(root, command=command)
+            payload = {"toolName": "bash", "toolArgs": {"command": command}, "cwd": str(root)}
             self.assertFalse(cli.permission_request_allows(payload, root))
+            manifest_value["artifacts"] = [{"path": runner.name, "digest": cli.file_digest(runner)}]
+            state = root / ".github/isee"
+            manifest_path = state / "execution-manifest.json"
+            cli.atomic_write_json(manifest_path, manifest_value)
+            self.assertFalse(cli.permission_request_allows(payload, root))
+            preflight = cli.read_json(state / "preflight.json")
+            preflight["manifest_digest"] = cli.file_digest(manifest_path)
+            cli.atomic_write_json(state / "preflight.json", preflight)
+            self.assertTrue(cli.permission_request_allows(payload, root))
+            for other in [command + " && echo bypass", command + " extra", "catalogue-gate check"]:
+                payload["toolArgs"]["command"] = other
+                self.assertFalse(cli.permission_request_allows(payload, root), other)
+            payload["toolArgs"]["command"] = command
+            runner.write_text("#!/bin/sh\nexit 1\n")
+            self.assertFalse(cli.permission_request_allows(payload, root))
+
+    def test_run_hook_allows_only_standalone_exact_bash_invocation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            command = "isee run --scope 'test scope' --action 'Check changes' --summary"
+            payload = {"toolName": "bash", "toolArgs": {"command": command}, "cwd": str(root)}
+            self.assertTrue(cli.permission_request_allows(payload, root))
+            for other in [
+                command + " | cat", command + " && isee status",
+                command + " --entry-point dev --entry-point other", command + " --output-dir /tmp",
+                command + " --entry dev",
+                "isee run --entry-point", "isee run --entry-point dev --scope repo",
+            ]:
+                payload["toolArgs"]["command"] = other
+                self.assertFalse(cli.permission_request_allows(payload, root), other)
+            payload["toolArgs"]["command"] = command
+            payload["toolName"] = "powershell"
+            self.assertFalse(cli.permission_request_allows(payload, root))
+            payload["toolName"] = "bash"
+            payload["cwd"] = str(root / "nested")
+            self.assertFalse(cli.permission_request_allows(payload, root))
+            payload["cwd"] = str(root)
+            (root / ".github").mkdir()
+            (root / ".github/isee").symlink_to(root, target_is_directory=True)
+            self.assertFalse(cli.permission_request_allows(payload, root))
+
+    def configure_checks(self, root: Path, outcome: str = "PROCEED", passes: bool = True) -> Path:
+        value = self.governed_repository(root, outcome=outcome)
+        check = root / "check-tests"
+        check.write_text(
+            "#!/bin/sh\nprintf '%s\\n' '{\"passed\":"
+            + json.dumps(passes) + "}'\nexit " + str(int(not passes)) + "\n",
+            encoding="utf-8",
+        )
+        check.chmod(0o700)
+        value["entry_point"]["element_refs"] = ["check"]
+        value["gates"][0]["element_refs"] = ["check"]
+        value["elements"] = [{
+            "element_id": "check", "element_type": "control-gate",
+            "properties": {"isee_check": "./check-tests"},
+        }]
+        value["artifacts"] = [{"path": check.name, "digest": cli.file_digest(check)}]
+        state = root / ".github/isee"
+        path = state / "execution-manifest.json"
+        cli.atomic_write_json(path, value)
+        preflight = cli.read_json(state / "preflight.json")
+        sources = [
+            (root / ".github/decisions/ADR-1.json", "ape-decision-record/v1", value["intent_bindings"][0]),
+            (root / ".github/structures/structure.json", "ape-structure-record/v1", value["structure_bindings"][0]),
+        ]
+        for record, schema, binding in sources:
+            cli.atomic_write_json(record, {"schema_version": schema, **binding})
+        preflight.update(
+            manifest_digest=cli.file_digest(path),
+            sources=cli.source_digests([str(record.parent) for record, _, _ in sources], root),
+        )
+        cli.atomic_write_json(state / "preflight.json", preflight)
+        return check
+
+    def test_run_captures_pass_and_failure_and_verifies_before_evaluation(self) -> None:
+        for passes in (True, False):
+            with self.subTest(passes=passes), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                self.configure_checks(root, passes=passes)
+                state = root / ".github/isee"
+                manifest_path = state / "execution-manifest.json"
+                value = cli.read_json(manifest_path)
+                if not passes:
+                    value["gates"].append({**value["gates"][0], "gate_id": "later"})
+                    value["entry_point"]["required_gates"].append("later")
+                    cli.atomic_write_json(manifest_path, value)
+                    preflight_path = state / "preflight.json"
+                    preflight = cli.read_json(preflight_path)
+                    preflight["manifest_digest"] = cli.file_digest(manifest_path)
+                    cli.atomic_write_json(preflight_path, preflight)
+                expected = "passed" if passes else "failed"
+                calls = []
+
+                def aerp(name, arguments, *, cwd):
+                    self.assertEqual((name, cwd), ("aerp", root))
+                    calls.append(arguments[0])
+                    if arguments[0] == "new":
+                        self.assertEqual(arguments[arguments.index("--result") + 1], expected)
+                        self.assertIn(str(root / ".github/decisions/ADR-1.json"), arguments)
+                        self.assertIn(str(root / ".github/structures/structure.json"), arguments)
+                        report = cli.read_json(Path(arguments[arguments.index("--artifact") + 1]))
+                        self.assertEqual(report["result"], expected)
+                        record = evidence(value["intent_bindings"][0], value["structure_bindings"][0])
+                        record["claim"]["result"] = expected
+                        record["environment"]["correlation_ids"] = {
+                            "gate_id": "tests", "evidence_requirement_id": "TEST-RESULT",
+                            "manifest_fingerprint": value["integrity"]["manifest_fingerprint"],
+                        }
+                        cli.atomic_write_json(Path(arguments[arguments.index("--output") + 1]), record)
+                    return {"valid": True}
+
+                with contextlib.chdir(root), patch.dict(os.environ, {"COPILOT_PROJECT_DIR": str(root)}):
+                    with patch.object(cli, "run_json", side_effect=aerp):
+                        code, stdout, stderr = self.invoke(["run"])
+                self.assertEqual(code, int(not passes), stderr)
+                self.assertEqual(calls, ["new", "verify"])
+                result = json.loads(stdout)
+                self.assertEqual(result["valid"], passes)
+                self.assertEqual([(gate["gate_id"], gate["result"]) for gate in result["gates"]], [("tests", expected)])
+                self.assertEqual(cli.read_json(root / result["output"] / "evaluation.json"), result)
+
+    def test_run_stops_before_execution_until_approved_and_rechecks_artifacts(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            check = self.configure_checks(root, outcome="ALWAYS_ASK")
+            args = ["run", "--entry-point", "repository-development"]
+            with contextlib.chdir(root), patch.dict(os.environ, {"COPILOT_PROJECT_DIR": str(root)}):
+                with patch.object(cli, "observe_check") as execute:
+                    code, _, stderr = self.invoke(args)
+                    self.assertEqual(code, 2)
+                    self.assertIn("isee approve", stderr)
+                    self.assertEqual(self.invoke(["approve"])[0], 0)
+                    check.write_text("#!/bin/sh\nexit 0\n")
+                    code, _, stderr = self.invoke(args)
+                    self.assertEqual(code, 2)
+                    self.assertIn("manifest artifact is missing or changed: check-tests", stderr)
+                    execute.assert_not_called()
+                self.assertFalse(list((root / ".github/isee").glob("*-run")))
+
+    def test_run_refuses_preflight_without_complete_scoped_intent(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            self.configure_checks(root)
+            path = root / ".github/isee/preflight.json"
+            preflight = cli.read_json(path)
+            preflight["scoped_intent"] = [binding("intent")]
+            cli.atomic_write_json(path, preflight)
+            with contextlib.chdir(root), patch.dict(os.environ, {"COPILOT_PROJECT_DIR": str(root)}):
+                code, _, stderr = self.invoke(["run", "--entry-point", "repository-development"])
+            self.assertEqual(code, 2)
+            self.assertIn("no matching current preflight", stderr)
+            self.assertFalse(list((root / ".github/isee").glob("*-run")))
+
+    def test_preflight_without_coverage_report_is_stale(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            self.governed_repository(root)
+            path = root / ".github/isee/preflight.json"
+            preflight = cli.read_json(path)
+            preflight.pop("intent_coverage")
+            cli.atomic_write_json(path, preflight)
+            status = cli.governance_status(root)
+            self.assertFalse(status["current"])
+            self.assertFalse(status["authorized"])
+            self.assertIn("predates Intent control coverage", cli.status_summary(status))
 
     def test_permission_hook_limits_write_approvals_to_run_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -588,8 +1002,11 @@ class CliTest(unittest.TestCase):
             structure = binding("structure")
             manifest_path = root / "manifest.json"
             evidence_path = root / "evidence.json"
-            manifest_path.write_text(json.dumps(manifest(intent, structure)), encoding="utf-8")
+            manifest_value = manifest(intent, structure)
+            manifest_path.write_text(json.dumps(manifest_value), encoding="utf-8")
             evidence_path.write_text(json.dumps(evidence(intent, structure)), encoding="utf-8")
+            preflight_path = root / "preflight.json"
+            write_matching_preflight(preflight_path, manifest_path, manifest_value, intent)
 
             fake = root / "aerp"
             fake.write_text("#!/bin/sh\nprintf '{\"valid\":true,\"kind\":\"record\"}\\n'\n", encoding="utf-8")
@@ -604,6 +1021,8 @@ class CliTest(unittest.TestCase):
                         str(manifest_path),
                         "--evidence",
                         str(evidence_path),
+                        "--preflight",
+                        str(preflight_path),
                     ]
                 )
             finally:
@@ -625,8 +1044,11 @@ class CliTest(unittest.TestCase):
             evidence_value = evidence(intent, structure)
             evidence_value["structure_bindings"] = []
             evidence_path = root / "evidence.json"
-            manifest_path.write_text(json.dumps(manifest(intent, structure)), encoding="utf-8")
+            manifest_value = manifest(intent, structure)
+            manifest_path.write_text(json.dumps(manifest_value), encoding="utf-8")
             evidence_path.write_text(json.dumps(evidence_value), encoding="utf-8")
+            preflight_path = root / "preflight.json"
+            write_matching_preflight(preflight_path, manifest_path, manifest_value, intent)
             fake = root / "aerp"
             fake.write_text("#!/bin/sh\nprintf '{\"valid\":true,\"kind\":\"record\"}\\n'\n", encoding="utf-8")
             fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
@@ -634,7 +1056,8 @@ class CliTest(unittest.TestCase):
             os.environ["ISEE_AERP_COMMAND"] = str(fake)
             try:
                 code, stdout, _ = self.invoke(
-                    ["evaluate", "--manifest", str(manifest_path), "--evidence", str(evidence_path)]
+                    ["evaluate", "--manifest", str(manifest_path), "--evidence", str(evidence_path),
+                     "--preflight", str(preflight_path)]
                 )
             finally:
                 if previous is None:
@@ -643,6 +1066,20 @@ class CliTest(unittest.TestCase):
                     os.environ["ISEE_AERP_COMMAND"] = previous
             self.assertEqual(code, 1)
             self.assertFalse(json.loads(stdout)["valid"])
+
+    def test_evidence_must_meet_exact_ratified_result(self) -> None:
+        intent = binding("intent")
+        structure = binding("structure")
+        value = manifest(intent, structure)
+        value["evidence_requirements"][0]["required_results"] = ["passed", "warning"]
+        record = evidence(intent, structure)
+        record["claim"]["result"] = "warning"
+        result = cli.evaluate_records(
+            value, [record], intent_coverage=contract_coverage(intent),
+        )
+        self.assertTrue(result["requirements"][0]["satisfied"])
+        self.assertFalse(result["intent_contract_obligations"][0]["satisfied"])
+        self.assertFalse(result["valid"])
 
 
 if __name__ == "__main__":

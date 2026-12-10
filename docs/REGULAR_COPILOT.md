@@ -20,16 +20,63 @@ After ADRP decisions and ASRP Structure exist:
 
 ```bash
 isee preflight \
-  --decisions .github/decisions \
-  --structures .github/structures \
   --scope "this repository" \
-  --entry-point repository-development \
   --action "Implement issue 42"
 ```
 
 The generated `.github/instructions/isee.instructions.md` is loaded by Copilot
 CLI as repository instructions. The concise `.github/isee/context.md` avoids
 forcing every prompt to carry complete rich records.
+When a matching preflight is authorized, continue with changes that stay
+within existing approvals. A behavior-preserving refactor does not need
+another policy decision. Escalate material changes only where ratified Intent
+does not settle them, and still run the required gates.
+Name another entry point only when the repository has a distinct workflow for
+the action. A new scoped Intent rule does not need its own entry point or
+check. For validation-only work with declared local checks, call `isee run`
+directly rather than preflighting twice.
+If preflight reports uncovered Intent controls, stop and route the missing
+execution contract mapping to the decision or Structure owner; approval cannot
+override that gap. Existing gates can be reused by referencing them from ADRP.
+
+## Opt in to The Hook
+
+From a Git repository using the ISEE 0.4.0 source CLI (not yet in the
+marketplace bundle), confirm `isee git-hook --help` works, then run:
+
+```sh
+isee git-hook install
+```
+
+This installs a local Git `pre-commit` hook, not a Copilot tool hook. It is
+never installed automatically by `isee init`, and teammates opt in separately.
+It requires `isee` on the committing process's PATH (including IDE commits).
+Existing hooks and `core.hooksPath` configuration are left unchanged: add
+`isee git-hook check` to your existing hook manager instead.
+
+Before committing, prepare a current, action-specific authorized preflight
+as usual. The Hook does not create approvals. It copies the staged index to
+an isolated snapshot, checks that staged governance matches the current
+authorization, and runs the selected entry point's declared local gates
+through `isee run`, including Evidence capture and verification. Partial
+staging is supported: unstaged fixes cannot hide staged failures. Failed
+checks, missing authorization, changed indexes, and staged symlinks block the
+commit. Gates need their tools and dependencies available without an install;
+the snapshot has no working-tree Git metadata or ignored/untracked files.
+All declared checks run, so keep local gates fast and side-effect-free.
+
+Success is silent. If a gate fails, The Hook prints the snapshot location. Staged
+snapshots, gate output, and Evidence are retained under the repository's Git
+directory in `isee/commit-runs/` for inspection, not added to the commit. These
+contain staged source and accumulate until you remove old run directories.
+
+```sh
+isee git-hook uninstall
+```
+
+Uninstall removes only the unchanged ISEE-managed hook, never a custom hook.
+Local hooks can be bypassed with Git's `--no-verify`; retain required PR CI
+checks as the authoritative merge gate.
 
 ## One session
 

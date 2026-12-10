@@ -10,28 +10,38 @@ agentic work.
 
 ## Workflow
 
-1. Read the `ISEE session status` line injected at session start (or run
-   `isee status --summary`). If it is `current` and its action matches the
-   task, reuse that preflight. Run `isee doctor` only when an ISEE command fails.
-2. Otherwise run `isee preflight --summary` with exact scope, entry point,
-   action, decision paths, and Structure paths. Relay the one-line summary
-   instead of the full JSON.
-3. Read the generated context and execution manifest when you need detail.
-4. If autonomy is `NEVER`, do not execute.
-5. If autonomy is `ALWAYS_ASK` or `UNRESOLVED`, explain what needs approval and
-   ask the human to run `isee approve` (optionally `--note "<why>"`). The
-   approval lasts until Intent, Structure, the manifest, or the action changes.
-6. Show blocking gates and required Evidence.
-7. Perform or delegate Execution without changing approved fingerprints.
-8. Capture and verify AERP Evidence.
-9. Run `isee evaluate --summary`.
-10. Route missing, failed, inconclusive, or drifting Evidence to ADRP or ASRP review.
+1. Use the recorded scope and the user's exact action. Prefer the
+   `repository-development` entry point for ordinary work; select another
+   only when Structure declares it for this workflow. Reuse a current
+   preflight only if its scope, action, and entry point all match.
+2. For work that only runs declared local checks, go straight to
+   `isee-execute`; its `isee run` performs preflight. Before source edits
+   or external execution, use `isee-plan` to establish the plan first.
+3. Stop on `NEVER`. For an unapproved `ALWAYS_ASK` or `UNRESOLVED`, state
+   the proposed action and ask the operator to run `isee approve` once.
+   Resume the same plan after approval; do not recompile it unnecessarily.
+   When the matching plan is authorized and the change is within existing
+   approvals, proceed without another human checkpoint. Route only material
+   changes that existing Intent does not settle to the accountable owner.
+4. Use `isee-execute` for declared checks and verified Evidence. For other
+   workflows, use the selected external executor and verify AERP Evidence
+   before    `isee evaluate --summary --preflight .github/isee/preflight.json`.
+5. Route missing, failed, inconclusive, or drifting results to ADRP or ASRP
+   review. Run `isee doctor` only when diagnosing a tool failure.
 
 ## Boundaries
 
 - Never replace a failed CLI gate with prompt-only reasoning.
 - Do not treat missing governance as permission.
 - Do not infer owner approval or policy applicability.
+- Preflight includes active Intent for the selected scope. Do not create
+  Structure records, gates, or pins just because a decision was added. Reuse
+  existing controls when the ratified execution contract maps to them. If
+  coverage is incomplete, stop and route the gap to the decision or Structure
+  owner; do not approve or execute around it. A mapping does not certify
+  natural-language, legal, or regulatory compliance. If an explicit pin is
+  stale, route it to the Structure owner; do not drop it, change the scope, or
+  narrow the source set to get a passing result.
 - Preserve exact ADRP, ASRP, manifest, and artifact fingerprints.
 - Keep negative Evidence visible.
 - A compiled manifest is not human approval.
