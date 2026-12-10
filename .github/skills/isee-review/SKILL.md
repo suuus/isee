@@ -8,9 +8,9 @@ description: Compare AERP Evidence with an ISEE execution manifest and route mat
 Run:
 
 ```bash
-isee evaluate --manifest <manifest> --evidence <record-or-bundle>
+isee evaluate --summary --manifest <manifest> --evidence <record-or-bundle>
 ```
 
-Report missing Intent or Structure bindings and unsatisfied Evidence
+Drop `--summary` when you need the full JSON detail. Report missing Intent or Structure bindings and unsatisfied Evidence
 requirements. Do not edit immutable ADRP, ASRP, or AERP records to make the
 evaluation pass.

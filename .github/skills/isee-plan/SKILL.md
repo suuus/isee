@@ -5,7 +5,9 @@ description: Resolve ADRP Intent, compile ASRP Structure, evaluate autonomy, and
 
 # Plan governed work
 
-Run `isee preflight` with the user's exact action and scope. Present:
+Check `isee status --summary` first; reuse a `current` preflight whose action
+matches. Otherwise run `isee preflight --summary` with the user's exact action
+and scope. Present:
 
 - autonomy outcome;
 - active Intent;
@@ -16,4 +18,5 @@ Run `isee preflight` with the user's exact action and scope. Present:
 - unresolved conditions.
 
 Do not proceed through `ALWAYS_ASK`, `UNRESOLVED`, or `NEVER` as if they were
-ordinary approval.
+ordinary approval. For `ALWAYS_ASK` or `UNRESOLVED`, ask the human to run
+`isee approve`; one approval covers the session until governance changes.

@@ -52,16 +52,65 @@ This creates:
 
 ```text
 .github/
+├── hooks/
+│   └── isee.json
 ├── instructions/
 │   └── isee.instructions.md
 └── isee/
     ├── active-intent.json
     ├── execution-manifest.json
     ├── context.md
-    └── preflight.json
+    ├── preflight.json
+    └── approval.json          # after `isee approve`
 ```
 
 Copilot CLI automatically loads `.github/instructions/**/*.instructions.md`.
+
+### Hooks
+
+ISEE hooks keep routine governance work out of the developer's way. They run
+from the plugin's `hooks.json` and, once the folder is trusted, from the
+repository's `.github/hooks/isee.json`. When both are present, the plugin's
+hooks step aside so that each decision is made once.
+
+- **Session start** injects a one-line status, for example
+  `ISEE: ALWAYS_ASK · not approved · current · action "…"`, plus the generated
+  context. The agent can reuse a current preflight instead of re-running it.
+- **Permission requests** auto-approve read-only `adrp`, `asrp`, `aerp`, and
+  `isee` calls, such as `validate`, `inspect`, `resolve`, `verify`, `status`,
+  and `evaluate`. Each call must be a single command: chained, piped, or
+  redirected commands always get the normal prompt. While the preflight is
+  authorized and current, the hooks also approve the manifest's exact runner
+  command and evidence writes, made either by file tools or by
+  `aerp new`/`bind`/`bind-structure`/`bundle-git-ape`, into an evidence
+  location:
+  - `evidence/`
+  - `.github/evidence/` (used by Ape Context)
+  - `.azure/deployments/<id>/evidence/` (used by Git-Ape)
+  - `.github/isee/*-run/`
+- **Before each tool call**, an `ALWAYS_ASK` or `UNRESOLVED` outcome prompts
+  until a human approves it, and `NEVER` denies the call. Writes to
+  `defaults.json` are denied unless the preflight is authorized. Running
+  `isee approve`, or editing generated state in `.github/isee/` directly,
+  always asks a human.
+
+A preflight is **authorized** when it is current and its outcome is `PROCEED`,
+or `ALWAYS_ASK`/`UNRESOLVED` with a matching `isee approve`. A preflight is
+**current** while the manifest fingerprint and the fingerprints of the decision
+and Structure sources still match. Editing a decision or Structure record marks
+the preflight `STALE` and withdraws any approval.
+Auto-approval also requires the preflight to read only canonical sources under
+`.github/decisions` and `.github/structures`. An agent therefore can't write
+its own `PROCEED` decision somewhere else and approve itself. Auto-approved
+governance commands must use exact option names; abbreviated, repeated, or
+unknown options fall back to a prompt.
+
+The hooks are guardrails on top of Copilot's normal permissions; they don't
+replace filesystem or command isolation. If `isee` is missing, broken, or older
+than the hooks, they fall back to normal permission prompts instead of
+blocking work. `isee init` merges its hooks into an existing
+`.github/hooks/isee.json`, replacing older ISEE entries and keeping your own.
+
 For a one-off session:
 
 ```text
@@ -102,8 +151,10 @@ bindings and satisfies the manifest's Evidence requirements.
 isee init
 isee doctor
 isee project --intent-resolution resolved.json --manifest manifest.json
-isee preflight --decisions ... --structures ... --scope ... --entry-point ... --action ...
-isee evaluate --manifest ... --evidence ...
+isee preflight --decisions ... --structures ... --scope ... --entry-point ... --action ... [--summary]
+isee status [--summary]
+isee approve [--note "..."]
+isee evaluate --manifest ... --evidence ... [--summary]
 ```
 
 ## Documentation

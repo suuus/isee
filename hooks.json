@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "type": "command",
+        "bash": "command -v isee >/dev/null 2>&1 || exit 0; isee session-start --plugin 2>/dev/null || { [ -d .github/decisions ] && printf '%s' '{\"additionalContext\": \"ISEE hooks are inactive: the `isee` command is installed but failed to run. Normal Copilot permission prompts apply. Mention this to the user once; do not try to repair it unless they ask (the isee-setup skill can reinstall it).\"}'; }; exit 0",
+        "powershell": "if (Get-Command isee -ErrorAction SilentlyContinue) { isee session-start --plugin 2>$null }; exit 0",
+        "timeoutSec": 5
+      }
+    ],
+    "permissionRequest": [
+      {
+        "type": "command",
+        "bash": "command -v isee >/dev/null 2>&1 || exit 0; isee permission-request --plugin 2>/dev/null; exit 0",
+        "powershell": "if (Get-Command isee -ErrorAction SilentlyContinue) { isee permission-request --plugin 2>$null }; exit 0",
+        "timeoutSec": 5
+      }
+    ],
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "command -v isee >/dev/null 2>&1 || exit 0; isee pre-tool-use --plugin 2>/dev/null; exit 0",
+        "powershell": "if (Get-Command isee -ErrorAction SilentlyContinue) { isee pre-tool-use --plugin 2>$null }; exit 0",
+        "timeoutSec": 5
+      }
+    ]
+  }
+}

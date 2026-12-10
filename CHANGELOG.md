@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Add `permissionRequest` and `preToolUse` hooks that auto-approve governed ISEE
+  calls and enforce autonomy outcomes; `isee init` merges them into
+  `.github/hooks/isee.json`, and the plugin ships them in `hooks.json`.
+- Add a `sessionStart` hook that injects the current ISEE status and context.
+- Add `isee approve`, recording one human approval for an `ALWAYS_ASK` or
+  `UNRESOLVED` preflight until governance changes.
+- Detect stale preflights by fingerprinting decision and Structure sources.
+- Add `isee status` and `--summary` output for `preflight`, `evaluate`, and
+  `status`.
+- Hooks fall back to normal Copilot permissions when `isee` is missing or broken.
+
 ## 0.1.0 - 2026-10-02
 
 - Add repository initialisation and Copilot instruction projection.

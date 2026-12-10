@@ -10,17 +10,21 @@ agentic work.
 
 ## Workflow
 
-1. Run `isee doctor`.
-2. Run `isee preflight` with exact scope, entry point, action, decision paths,
-   and Structure paths.
-3. Read the generated context and execution manifest.
+1. Read the `ISEE session status` line injected at session start (or run
+   `isee status --summary`). If it is `current` and its action matches the
+   task, reuse that preflight. Run `isee doctor` only when an ISEE command fails.
+2. Otherwise run `isee preflight --summary` with exact scope, entry point,
+   action, decision paths, and Structure paths. Relay the one-line summary
+   instead of the full JSON.
+3. Read the generated context and execution manifest when you need detail.
 4. If autonomy is `NEVER`, do not execute.
-5. If autonomy is `ALWAYS_ASK` or `UNRESOLVED`, obtain specific approval or
-   clarification before execution.
+5. If autonomy is `ALWAYS_ASK` or `UNRESOLVED`, explain what needs approval and
+   ask the human to run `isee approve` (optionally `--note "<why>"`). The
+   approval lasts until Intent, Structure, the manifest, or the action changes.
 6. Show blocking gates and required Evidence.
 7. Perform or delegate Execution without changing approved fingerprints.
 8. Capture and verify AERP Evidence.
-9. Run `isee evaluate`.
+9. Run `isee evaluate --summary`.
 10. Route missing, failed, inconclusive, or drifting Evidence to ADRP or ASRP review.
 
 ## Boundaries
@@ -31,3 +35,6 @@ agentic work.
 - Preserve exact ADRP, ASRP, manifest, and artifact fingerprints.
 - Keep negative Evidence visible.
 - A compiled manifest is not human approval.
+- Never run `isee approve` on your own initiative or edit files in
+  `.github/isee/` by hand; the hooks route both to a human.
+- When the status says `STALE`, rerun preflight instead of reusing it.
