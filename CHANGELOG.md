@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-10
 
 - Add `permissionRequest` and `preToolUse` hooks that auto-approve governed ISEE
   calls and enforce autonomy outcomes; `isee init` merges them into

@@ -165,7 +165,7 @@ isee evaluate --manifest ... --evidence ... [--summary]
 
 ## Status
 
-ISEE integration `0.1.0` is alpha. It orchestrates deterministic local tools;
+ISEE integration `0.2.0` is alpha. It orchestrates deterministic local tools;
 approval, signing, producer authentication, policy applicability, and execution
 remain explicit external boundaries.
 
