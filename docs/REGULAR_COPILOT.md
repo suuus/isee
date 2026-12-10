@@ -39,6 +39,25 @@ If preflight reports uncovered Intent controls, stop and route the missing
 execution contract mapping to the decision or Structure owner; approval cannot
 override that gap. Existing gates can be reused by referencing them from ADRP.
 
+## Copilot hook prompts
+
+With ISEE CLI 0.4.2 or later, the Copilot hook does not treat a quoted,
+standalone Bash heredoc as a write just because it mentions a generated state
+file. This applies to literal `cat` input and to a limited set of `pathlib.Path`
+reads in isolated Python, for example:
+
+```bash
+python3 -I -S - <<'PY'
+from pathlib import Path
+print(Path(".github/isee/preflight.json").read_text())
+PY
+```
+
+These commands still go through Copilot's normal permissions and ISEE's
+autonomy checks. Unquoted heredocs, output redirections into generated state,
+and Python that the hook cannot verify as read-only still trigger the
+generated-state prompt if they reference those files.
+
 ## Opt in to The Hook
 
 From a Git repository using ISEE CLI 0.4.0 or later, confirm

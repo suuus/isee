@@ -104,8 +104,8 @@ hooks step aside so that each decision is made once.
   `isee` calls, such as `validate`, `inspect`, `resolve`, `verify`, `status`,
   and `evaluate`. These can be chained with `&&`, `||`, `;` or `|`, together
   with `jq`, `cat`, `head`, `tail`, `wc` or `ls` reads of governance and
-  evidence files, as long as every part is allowed. Redirects, `$(…)`,
-  variables, globs, and background jobs always get the normal prompt.
+  evidence files, as long as every part is allowed. ISEE does not
+  auto-approve redirects, `$(…)`, variables, globs, or background jobs.
   A standalone `isee run` from the repository root is allowed by the Bash hook;
   the command itself stops before executing any check if authorization is missing.
   `isee preflight` may also write a scenario run into
@@ -122,8 +122,10 @@ hooks step aside so that each decision is made once.
 - **Before each tool call**, an `ALWAYS_ASK` or `UNRESOLVED` outcome prompts
   until a human approves it, and `NEVER` denies the call. Writes to
   `defaults.json` are denied unless the preflight is authorized. Running
-  `isee approve`, or editing generated state in `.github/isee/` directly,
-  always asks a human.
+  `isee approve` or editing generated state in `.github/isee/` directly asks
+  a human. With CLI 0.4.2 or later, a standalone Bash heredoc that only prints
+  literal text or performs a recognized read does not trigger the additional
+  state prompt. [Normal permissions and autonomy still apply](docs/REGULAR_COPILOT.md#copilot-hook-prompts).
 
 A preflight is **authorized** when it is current, Intent control coverage is
 complete, and its outcome is `PROCEED`, or `ALWAYS_ASK`/`UNRESOLVED` with a
@@ -216,7 +218,7 @@ isee evaluate --manifest ... --evidence ... --preflight ... [--summary]
 
 ## Status
 
-This checkout contains ISEE integration `0.4.1` (alpha).
+This checkout contains ISEE integration `0.4.2` (alpha).
 The governed workflow requires ADRP and ASRP `0.2.0` or later and AERP for
 Evidence capture and verification. ISEE orchestrates deterministic local tools;
 approval, signing, producer authentication, policy applicability, and general

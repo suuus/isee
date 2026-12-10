@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import functools
 import hashlib
 import json
@@ -19,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 RESOLUTION_SCHEMA = "adrp-resolution/v1"
 MANIFEST_SCHEMA = "isee-execution-manifest/v1"
 DEFAULT_ENTRY_POINT = "repository-development"
@@ -1137,6 +1138,79 @@ def approval_command(command: str) -> bool:
     )
 
 
+def heredoc_read_only(command: str) -> bool:
+    lines = command.removesuffix("\n").split("\n")
+    if len(lines) < 3:
+        return False
+    opener = re.fullmatch(
+        r"[ \t]*(?:(?P<cat>cat)|python3[ \t]+-I[ \t]+-S[ \t]+-)[ \t]*"
+        r"<<[ \t]*(?P<quote>['\"])(?P<tag>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)[ \t]*",
+        lines[0],
+    )
+    if opener is None:
+        return False
+    tag = opener.group("tag")
+    if lines[-1] != tag or tag in lines[1:-1]:
+        return False
+    if opener.group("cat"):
+        return True
+    # -I -S keeps project imports, PYTHONPATH and site startup out of the stdin script.
+    try:
+        statements = ast.parse("\n".join(lines[1:-1])).body
+    except (SyntaxError, RecursionError):
+        return False
+    if not statements:
+        return False
+    first, *body = statements
+    if not (
+        isinstance(first, ast.ImportFrom)
+        and first.level == 0
+        and first.module == "pathlib"
+        and [(alias.name, alias.asname) for alias in first.names] == [("Path", None)]
+    ):
+        return False
+
+    def path_call(node: ast.AST) -> bool:
+        return (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "Path"
+            and len(node.args) == 1
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+            and not node.keywords
+        )
+
+    def read_expression(node: ast.AST) -> bool:
+        if isinstance(node, ast.Constant):
+            return isinstance(node.value, (str, int, float, bool, type(None)))
+        if not isinstance(node, ast.Call) or node.keywords:
+            return False
+        if isinstance(node.func, ast.Attribute):
+            return (
+                node.func.attr in {"read_text", "read_bytes", "exists", "is_file", "is_dir", "stat"}
+                and path_call(node.func.value)
+                and not node.args
+            )
+        return False
+
+    for statement in body:
+        if not isinstance(statement, ast.Expr):
+            return False
+        expression = statement.value
+        if read_expression(expression):
+            continue
+        if not (
+            isinstance(expression, ast.Call)
+            and isinstance(expression.func, ast.Name)
+            and expression.func.id == "print"
+            and not expression.keywords
+            and all(read_expression(arg) for arg in expression.args)
+        ):
+            return False
+    return True
+
+
 def touches_generated_state(payload: dict[str, Any], root: Path) -> bool:
     command = shell_command(payload)
     if command is not None:
@@ -1145,7 +1219,9 @@ def touches_generated_state(payload: dict[str, Any], root: Path) -> bool:
         cwd = Path(cwd_value).resolve() if isinstance(cwd_value, str) else root
         segments = split_shell(command)
         if segments is None:
-            return bool(STATE_PATH_PATTERN.search(command))
+            return bool(STATE_PATH_PATTERN.search(command)) and not (
+                payload["toolName"].casefold() == "bash" and heredoc_read_only(command)
+            )
         if allowed_shell_segments(segments, root, cwd, payload["toolName"].casefold()):
             return False
         state_dir = (root / ".github/isee").resolve()

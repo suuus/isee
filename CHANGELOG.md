@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.2 - 2026-12-10
+
+- Stop quoted, standalone Bash heredocs containing literal `cat` input or
+  recognized isolated Python reads from triggering the generated-state prompt.
+  Normal Copilot permissions and ISEE autonomy checks still apply.
+
 ## 0.4.1 - 2026-12-10
 
 - Fix the `permissionRequest` hook to read Copilot CLI's `toolInput` payload

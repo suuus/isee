@@ -629,6 +629,44 @@ class CliTest(unittest.TestCase):
                 payload["toolArgs"]["command"] = command
                 self.assertTrue(cli.touches_generated_state(payload, root), command)
 
+    def test_read_only_heredocs_skip_only_the_generated_state_prompt(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.governed_repository(root)
+            literal = "cat <<'EOF'\n.github/isee/preflight.json\nEOF"
+            inspection = (
+                "python3 -I -S - <<'PY'\nfrom pathlib import Path\n"
+                "print(Path('.github/isee/preflight.json').read_text())\nPY"
+            )
+            for command in [literal, inspection + "\n"]:
+                with self.subTest(command=command):
+                    payload = {"toolName": "bash", "toolArgs": {"command": command}, "cwd": str(root)}
+                    code, stdout, stderr = self.run_hook(root, ["pre-tool-use"], payload)
+                    self.assertEqual((code, stdout), (0, ""), stderr)
+                    code, stdout, stderr = self.run_hook(root, ["permission-request"], payload)
+                    self.assertEqual((code, stdout), (0, ""), stderr)
+
+            for command in [
+                literal.replace("<<'EOF'", "<<'EOF' > .github/isee/preflight.json"),
+                literal.replace("<<'EOF'", "<<EOF"),
+                literal + "\necho done",
+                inspection.replace("-I -S ", ""),
+                inspection.replace(".read_text()", ".write_text('{}')"),
+            ]:
+                with self.subTest(command=command):
+                    payload["toolArgs"]["command"] = command
+                    code, stdout, stderr = self.run_hook(root, ["pre-tool-use"], payload)
+                    self.assertEqual(code, 0, stderr)
+                    self.assertEqual(json.loads(stdout)["permissionDecision"], "ask")
+
+            for outcome, decision in [("ALWAYS_ASK", "ask"), ("NEVER", "deny")]:
+                with self.subTest(outcome=outcome):
+                    self.governed_repository(root, outcome=outcome)
+                    payload["toolArgs"]["command"] = literal
+                    code, stdout, stderr = self.run_hook(root, ["pre-tool-use"], payload)
+                    self.assertEqual(code, 0, stderr)
+                    self.assertEqual(json.loads(stdout)["permissionDecision"], decision)
+
     def test_permission_request_cli_emits_allow_only_for_approved_call(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
