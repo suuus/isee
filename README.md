@@ -85,7 +85,8 @@ per-decision Structure pins.
 
 Opt in to **The Hook**, a local Git pre-commit gate, with
 `isee git-hook install`; opt out with `isee git-hook uninstall`.
-This is new in the ISEE 0.4.0 source and is not in the current marketplace bundle.
+This requires the ISEE CLI 0.4.0 or later; updating the Copilot plugin alone
+does not update the CLI.
 It checks the staged snapshot using the current authorized preflight, blocks
 failed gates, and captures verified Evidence. Existing hooks are never replaced.
 See [setup, partial staging, and limitations](docs/REGULAR_COPILOT.md#opt-in-to-the-hook).
@@ -215,7 +216,7 @@ isee evaluate --manifest ... --evidence ... --preflight ... [--summary]
 
 ## Status
 
-This checkout contains the unreleased ISEE integration `0.4.0` (alpha).
+This checkout contains ISEE integration `0.4.0` (alpha).
 The governed workflow requires ADRP and ASRP `0.2.0` or later and AERP for
 Evidence capture and verification. ISEE orchestrates deterministic local tools;
 approval, signing, producer authentication, policy applicability, and general

@@ -41,8 +41,8 @@ override that gap. Existing gates can be reused by referencing them from ADRP.
 
 ## Opt in to The Hook
 
-From a Git repository using the ISEE 0.4.0 source CLI (not yet in the
-marketplace bundle), confirm `isee git-hook --help` works, then run:
+From a Git repository using ISEE CLI 0.4.0 or later, confirm
+`isee git-hook --help` works, then run:
 
 ```sh
 isee git-hook install
