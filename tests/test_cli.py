@@ -323,6 +323,59 @@ class CliTest(unittest.TestCase):
                 payload["toolArgs"]["command"] = command
                 self.assertFalse(cli.permission_request_allows(payload, root), command)
 
+    def test_chained_preflight_into_run_folder_with_viewers_is_allowed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.governed_repository(root)
+            preflight = (
+                "isee preflight --summary --decisions .github/decisions --structures .github/structures"
+                " --scope 'catalogue pagination' --entry-point edit-default --action 'Apply page size (50)'"
+                " --output-dir .github/isee/default-50-run --instructions .github/isee/default-50-run/i.md"
+            )
+            command = (
+                preflight
+                + " && jq -c '{action,outcome:.autonomy.outcome}' .github/isee/default-50-run/preflight.json"
+                + " && jq -r '.entry_point.required_gates[]' .github/isee/default-50-run/execution-manifest.json"
+                + " | head -n 5"
+            )
+            payload = {"toolName": "bash", "toolArgs": {"command": command}, "cwd": str(root)}
+            self.assertTrue(cli.permission_request_allows(payload, root))
+            self.assertIsNone(cli.pre_tool_use_decision(payload, root))
+            for unsafe in [
+                command + " > /tmp/out",
+                command + " && rm -rf evidence",
+                preflight.replace(" --instructions .github/isee/default-50-run/i.md", ""),
+                preflight.replace("default-50-run/i.md", "other-run/i.md"),
+                preflight.replace(".github/isee/default-50-run --", ".github/isee/default-50 --"),
+                "jq . ~/.ssh/id_rsa",
+                "cat .github/isee/*.json",
+                'jq "$HOME" .github/isee/preflight.json',
+                "isee status & rm evidence/x",
+            ]:
+                payload["toolArgs"]["command"] = unsafe
+                self.assertFalse(cli.permission_request_allows(payload, root), unsafe)
+
+    def test_generated_state_check_ignores_run_folders_and_reads(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.governed_repository(root)
+            payload = {"toolName": "bash", "toolArgs": {}, "cwd": str(root)}
+            for command in [
+                "python3 scripts/check.py .github/isee/default-50-run/preflight.json",
+                "jq . .github/isee/preflight.json",
+                "isee preflight --decisions .github/decisions --structures .github/structures"
+                " --scope s --entry-point e --action a",
+            ]:
+                payload["toolArgs"]["command"] = command
+                self.assertFalse(cli.touches_generated_state(payload, root), command)
+            for command in [
+                "cp /tmp/x.json .github/isee/approval.json",
+                "jq . .github/isee/preflight.json | tee .github/isee/approval.json",
+                "echo {} > .github/isee/preflight.json",
+            ]:
+                payload["toolArgs"]["command"] = command
+                self.assertTrue(cli.touches_generated_state(payload, root), command)
+
     def test_permission_request_cli_emits_allow_only_for_approved_call(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

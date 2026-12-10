@@ -38,3 +38,8 @@ agentic work.
 - Never run `isee approve` on your own initiative or edit files in
   `.github/isee/` by hand; the hooks route both to a human.
 - When the status says `STALE`, rerun preflight instead of reusing it.
+- To avoid permission prompts, keep ISEE shell commands plain. Chain governed
+  `isee`/`adrp`/`asrp`/`aerp` calls and `jq`/`cat`/`head` reads of governance or
+  evidence files with `&&` or `|`. Don't use redirects (`>`, `2>/dev/null`),
+  `$(…)`, variables, or globs. Write scenario preflights to
+  `.github/isee/<name>-run/` with `--instructions` inside that folder.

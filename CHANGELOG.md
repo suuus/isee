@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.1 - 2026-12-10
+
+- Stop the generated-state guard from prompting on files in `*-run` folders
+  and on reads. It now protects only the state files directly in
+  `.github/isee/`.
+- Auto-approve chains (`&&`, `||`, `;`, `|`) when every part is a governed
+  ISEE call or a `jq`/`cat`/`head`/`tail`/`wc`/`ls` read of governance or
+  evidence files. Quoted arguments may contain any characters except `$`,
+  backticks, and backslashes inside double quotes.
+- Allow `isee preflight` to write a scenario into `.github/isee/<name>-run/`
+  when `--instructions` stays inside that folder.
+
 ## 0.2.0 - 2026-12-10
 
 - Add `permissionRequest` and `preToolUse` hooks that auto-approve governed ISEE

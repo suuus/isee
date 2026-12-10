@@ -78,8 +78,12 @@ hooks step aside so that each decision is made once.
   context. The agent can reuse a current preflight instead of re-running it.
 - **Permission requests** auto-approve read-only `adrp`, `asrp`, `aerp`, and
   `isee` calls, such as `validate`, `inspect`, `resolve`, `verify`, `status`,
-  and `evaluate`. Each call must be a single command: chained, piped, or
-  redirected commands always get the normal prompt. While the preflight is
+  and `evaluate`. These can be chained with `&&`, `||`, `;` or `|`, together
+  with `jq`, `cat`, `head`, `tail`, `wc` or `ls` reads of governance and
+  evidence files, as long as every part is allowed. Redirects, `$(…)`,
+  variables, globs, and background jobs always get the normal prompt.
+  `isee preflight` may also write a scenario run into
+  `.github/isee/<name>-run/`, with `--instructions` inside that folder. While the preflight is
   authorized and current, the hooks also approve the manifest's exact runner
   command and evidence writes, made either by file tools or by
   `aerp new`/`bind`/`bind-structure`/`bundle-git-ape`, into an evidence
@@ -165,7 +169,7 @@ isee evaluate --manifest ... --evidence ... [--summary]
 
 ## Status
 
-ISEE integration `0.2.0` is alpha. It orchestrates deterministic local tools;
+ISEE integration `0.2.1` is alpha. It orchestrates deterministic local tools;
 approval, signing, producer authentication, policy applicability, and execution
 remain explicit external boundaries.
 

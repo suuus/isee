@@ -8,6 +8,7 @@ import functools
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -18,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 RESOLUTION_SCHEMA = "adrp-resolution/v1"
 MANIFEST_SCHEMA = "isee-execution-manifest/v1"
 AERP_RECORD_SCHEMA = "aerp-evidence-record/v1"
@@ -26,7 +27,12 @@ AERP_BUNDLE_SCHEMA = "aerp-evidence-bundle/v1"
 HOOK_PATH = ".github/hooks/isee.json"
 ASK_OUTCOMES = {"ALWAYS_ASK", "UNRESOLVED"}
 APPROVAL_SCHEMA = "isee-approval/v1"
-READ_ONLY_COMMANDS = {"cat", "head", "tail", "less", "jq", "grep", "rg", "wc", "diff"}
+VIEWER_COMMANDS = {"cat", "head", "tail", "wc", "jq", "ls"}
+JQ_FILE_OPTIONS = {"-f", "--from-file", "--rawfile", "--slurpfile", "--args", "--jsonargs", "-L", "--arg", "--argjson"}
+READ_ROOTS = (".github/isee", ".github/decisions", ".github/structures", ".github/instructions")
+STATE_PATH_PATTERN = re.compile(
+    r"\.github/isee/(?:preflight|approval|execution-manifest|active-intent)\.json"
+)
 GENERATED_STATE_FILES = {"preflight.json", "approval.json", "execution-manifest.json", "active-intent.json"}
 SHELL_TOOL_NAMES = {"bash", "powershell", "shell", "terminal"}
 WRITE_TOOL_NAMES = {
@@ -500,13 +506,60 @@ def permitted_write_path(value: str, root: Path, cwd: Path) -> bool:
 
 
 def safe_shell_argv(command: str) -> list[str] | None:
-    if any(character in SHELL_META for character in command):
+    segments = split_shell(command)
+    return segments[0] if segments and len(segments) == 1 else None
+
+
+def split_shell(command: str) -> list[list[str]] | None:
+    """Split a command into argv segments on unquoted &&, ||, ; and |.
+
+    Returns None for anything that could run or redirect more than the visible words:
+    substitution, expansion, redirection, globbing, background jobs, or escapes.
+    """
+    segments: list[str] = []
+    current: list[str] = []
+    quote: str | None = None
+    index = 0
+    while index < len(command):
+        character = command[index]
+        if quote == "'":
+            if character == "'":
+                quote = None
+            current.append(character)
+        elif quote == '"':
+            if character in "$`\\\n":
+                return None
+            if character == '"':
+                quote = None
+            current.append(character)
+        elif character in "'\"":
+            quote = character
+            current.append(character)
+        elif command.startswith("&&", index) or command.startswith("||", index):
+            segments.append("".join(current))
+            current = []
+            index += 1
+        elif character in ";|":
+            segments.append("".join(current))
+            current = []
+        elif character in SHELL_META:
+            return None
+        else:
+            current.append(character)
+        index += 1
+    if quote is not None:
         return None
-    try:
-        argv = shlex.split(command, posix=True)
-    except ValueError:
-        return None
-    return argv or None
+    segments.append("".join(current))
+    result = []
+    for segment in segments:
+        try:
+            argv = shlex.split(segment, posix=True)
+        except ValueError:
+            return None
+        if not argv:
+            return None
+        result.append(argv)
+    return result
 
 
 def invocation(
@@ -551,10 +604,6 @@ CLI_INVOCATIONS: dict[tuple[str, str], dict[str, Any]] = {
         values={"--decisions", "--structures", "--scope", "--entry-point", "--action", "--output-dir", "--instructions"},
         flags={"--require-proceed", "--summary"},
         positionals=False,
-        outputs={
-            "--output-dir": ".github/isee",
-            "--instructions": ".github/instructions/isee.instructions.md",
-        },
     ),
     ("adrp", "validate"): invocation(values={"--target"}, flags={"--require-ratified"}),
     ("adrp", "validate-source"): invocation(values={"--target"}),
@@ -600,6 +649,62 @@ def resolve_from(value: str, base: Path) -> Path:
     return (path if path.is_absolute() else base / path).resolve()
 
 
+def is_run_directory(path: Path, root: Path) -> bool:
+    try:
+        relative = path.relative_to(root.resolve()).parts
+    except ValueError:
+        return False
+    return len(relative) == 3 and relative[:2] == (".github", "isee") and relative[2].endswith("-run")
+
+
+def preflight_outputs_are_safe(values: dict[str, list[str]], root: Path, cwd: Path) -> bool:
+    output_dirs = values.get("--output-dir", [])
+    instructions = values.get("--instructions", [])
+    if len(output_dirs) > 1 or len(instructions) > 1:
+        return False
+    output_dir = resolve_from(output_dirs[0] if output_dirs else ".github/isee", cwd)
+    canonical_instructions = (root / ".github/instructions/isee.instructions.md").resolve()
+    if output_dir == (root / ".github/isee").resolve():
+        target = resolve_from(instructions[0], cwd) if instructions else resolve_from(
+            ".github/instructions/isee.instructions.md", cwd
+        )
+        return target == canonical_instructions
+    # Scenario runs keep every projected file inside their own .github/isee/<name>-run/ folder.
+    return (
+        is_run_directory(output_dir, root)
+        and len(instructions) == 1
+        and is_within(resolve_from(instructions[0], cwd), output_dir)
+    )
+
+
+def viewer_is_safe(argv: list[str], root: Path, cwd: Path) -> bool:
+    if argv[0] not in VIEWER_COMMANDS:
+        return False
+    tokens = argv[1:]
+    if argv[0] == "jq":
+        if any(token.partition("=")[0] in JQ_FILE_OPTIONS for token in tokens):
+            return False
+        positionals = [token for token in tokens if not token.startswith("-")]
+        if positionals:
+            tokens = [token for token in tokens if token is not positionals[0]]
+    read_roots = [(root / directory).resolve() for directory in READ_ROOTS]
+    for token in tokens:
+        if token.startswith("-") or token.isdigit():
+            continue
+        target = resolve_from(token, cwd)
+        if not (in_evidence_root(target, root) or any(is_within(target, item) for item in read_roots)):
+            return False
+    return True
+
+
+def segment_is_safe(argv: list[str], root: Path, cwd: Path) -> bool:
+    if Path(argv[0]).name != argv[0]:
+        return False
+    if len(argv) >= 2 and (argv[0], argv[1]) in CLI_INVOCATIONS:
+        return governed_invocation_is_safe(argv, root, cwd)
+    return viewer_is_safe(argv, root, cwd)
+
+
 def governed_invocation_is_safe(argv: list[str], root: Path, cwd: Path) -> bool:
     spec = CLI_INVOCATIONS.get((argv[0], argv[1]))
     if spec is None:
@@ -633,6 +738,8 @@ def governed_invocation_is_safe(argv: list[str], root: Path, cwd: Path) -> bool:
         target = resolve_from(given[0], cwd) if given else resolve_from(default, cwd)
         if target != (root / default).resolve():
             return False
+    if argv[:2] == ["isee", "preflight"] and not preflight_outputs_are_safe(values, root, cwd):
+        return False
     for option in spec["evidence_outputs"]:
         given = values.get(option, [])
         if len(given) != 1 or not in_evidence_root(resolve_from(given[0], cwd), root):
@@ -648,12 +755,8 @@ def governed_invocation_is_safe(argv: list[str], root: Path, cwd: Path) -> bool:
 
 
 def allowed_cli_call(command: str, root: Path, cwd: Path) -> bool:
-    argv = safe_shell_argv(command)
-    if not argv or len(argv) < 2:
-        return False
-    if Path(argv[0]).name != argv[0]:
-        return False
-    return governed_invocation_is_safe(argv, root, cwd)
+    segments = split_shell(command)
+    return bool(segments) and all(segment_is_safe(argv, root, cwd) for argv in segments)
 
 
 def allowed_manifest_runner(command: str, root: Path) -> bool:
@@ -752,12 +855,20 @@ def approval_command(command: str) -> bool:
 def touches_generated_state(payload: dict[str, Any], root: Path) -> bool:
     command = shell_command(payload)
     if command is not None:
-        if not any(name in command for name in GENERATED_STATE_FILES):
-            return False
-        argv = safe_shell_argv(command)
-        if argv and Path(argv[0]).name in READ_ONLY_COMMANDS:
-            return False
-        return not safe_governance_call(payload, root)
+        cwd_value = payload.get("cwd")
+        cwd = Path(cwd_value).resolve() if isinstance(cwd_value, str) else root
+        segments = split_shell(command)
+        if segments is None:
+            return bool(STATE_PATH_PATTERN.search(command))
+        state_dir = (root / ".github/isee").resolve()
+        for argv in segments:
+            if segment_is_safe(argv, root, cwd):
+                continue
+            for token in argv[1:]:
+                target = resolve_from(token.rpartition("=")[2], cwd)
+                if target.parent == state_dir and target.name in GENERATED_STATE_FILES:
+                    return True
+        return False
     tool_name = payload.get("toolName")
     tool_args = payload.get("toolArgs")
     if not isinstance(tool_name, str) or tool_name.casefold() not in WRITE_TOOL_NAMES:
