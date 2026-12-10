@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 RESOLUTION_SCHEMA = "adrp-resolution/v1"
 MANIFEST_SCHEMA = "isee-execution-manifest/v1"
 DEFAULT_ENTRY_POINT = "repository-development"
@@ -834,6 +834,10 @@ CLI_INVOCATIONS: dict[tuple[str, str], dict[str, Any]] = {
     ("adrp", "autonomy"): invocation(values={"--scope", "--action", "--as-of"}),
     ("adrp", "graph"): invocation(values={"--as-of"}),
     ("adrp", "verify-set"): invocation(flags={"--require-ratified"}),
+    ("adrp", "verify-signatures"): invocation(values={"--registry", "--as-of"}),
+    ("adrp", "discover"): invocation(
+        values={"--registry", "--candidate", "--candidates-file", "--as-of"}, positionals=False
+    ),
     ("asrp", "validate"): invocation(),
     ("asrp", "fingerprint"): invocation(),
     ("asrp", "inspect"): invocation(),

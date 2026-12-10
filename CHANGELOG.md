@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.3 - 2026-12-10
+
+- Allow the read-only ADRP 0.4 commands `adrp discover` and
+  `adrp verify-signatures` through the permission hook without a prompt.
+  Network and write commands (`pull`, `publish`, `ratify`, `serve`) still ask.
+
 ## 0.4.2 - 2026-12-10
 
 - Stop quoted, standalone Bash heredocs containing literal `cat` input or

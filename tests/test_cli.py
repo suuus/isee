@@ -538,6 +538,8 @@ class CliTest(unittest.TestCase):
                 "asrp graph .github/structures",
                 "aerp verify evidence/bundle.json --artifact-root .",
                 "isee evaluate --manifest m.json --evidence e.json --summary",
+                "adrp verify-signatures .github/decisions --registry .github/decisions",
+                "adrp discover --registry .github/decisions --candidates-file hits.json",
             ]:
                 payload["toolArgs"]["command"] = command
                 self.assertTrue(cli.permission_request_allows(payload, root), command)
@@ -547,6 +549,9 @@ class CliTest(unittest.TestCase):
                 "adrp check-source --target x --metadata m --update-metadata",
                 "aerp verify evidence/bundle.json -h",
                 "/tmp/evil/adrp inspect .github/decisions",
+                "adrp discover --registry .github/decisions extra-positional",
+                "adrp pull --registry .github/decisions --destination .github/decisions/imported",
+                "adrp publish --target x.json --registry .github/decisions",
             ]:
                 payload["toolArgs"]["command"] = command
                 self.assertFalse(cli.permission_request_allows(payload, root), command)
