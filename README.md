@@ -216,7 +216,7 @@ isee evaluate --manifest ... --evidence ... --preflight ... [--summary]
 
 ## Status
 
-This checkout contains ISEE integration `0.4.0` (alpha).
+This checkout contains ISEE integration `0.4.1` (alpha).
 The governed workflow requires ADRP and ASRP `0.2.0` or later and AERP for
 Evidence capture and verification. ISEE orchestrates deterministic local tools;
 approval, signing, producer authentication, policy applicability, and general

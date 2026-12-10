@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 RESOLUTION_SCHEMA = "adrp-resolution/v1"
 MANIFEST_SCHEMA = "isee-execution-manifest/v1"
 DEFAULT_ENTRY_POINT = "repository-development"
@@ -443,7 +443,12 @@ def read_hook_payload() -> dict[str, Any] | None:
         value = json.load(sys.stdin)
     except (json.JSONDecodeError, UnicodeDecodeError):
         return None
-    return value if isinstance(value, dict) else None
+    if not isinstance(value, dict):
+        return None
+    # preToolUse sends toolArgs; permissionRequest sends the same arguments as toolInput.
+    if "toolArgs" not in value and isinstance(value.get("toolInput"), dict):
+        value["toolArgs"] = value["toolInput"]
+    return value
 
 
 def current_manifest(root: Path, preflight: dict[str, Any]) -> dict[str, Any] | None:
@@ -944,9 +949,20 @@ def viewer_is_safe(argv: list[str], root: Path, cwd: Path) -> bool:
 def segment_is_safe(argv: list[str], root: Path, cwd: Path) -> bool:
     if Path(argv[0]).name != argv[0]:
         return False
+    if help_invocation(argv):
+        return True
     if len(argv) >= 2 and (argv[0], argv[1]) in CLI_INVOCATIONS:
         return governed_invocation_is_safe(argv, root, cwd)
     return viewer_is_safe(argv, root, cwd)
+
+
+def help_invocation(argv: list[str]) -> bool:
+    # Help and version output exit before any subcommand runs, so exact forms carry no side effects.
+    if argv[0] not in {"isee", "adrp", "asrp", "aerp"}:
+        return False
+    if len(argv) == 2:
+        return argv[1] in {"-h", "--help", "--version"}
+    return len(argv) == 3 and argv[2] in {"-h", "--help"} and re.fullmatch(r"[a-z][a-z-]*", argv[1]) is not None
 
 
 def governed_invocation_is_safe(argv: list[str], root: Path, cwd: Path) -> bool:
@@ -1005,7 +1021,7 @@ def governed_invocation_is_safe(argv: list[str], root: Path, cwd: Path) -> bool:
 
 
 def allowed_shell_segments(segments: list[list[str]] | None, root: Path, cwd: Path, tool: str) -> bool:
-    if segments and any(argv[:2] == ["isee", "run"] for argv in segments):
+    if segments and any(argv[:2] == ["isee", "run"] and not help_invocation(argv) for argv in segments):
         if tool != "bash" or len(segments) != 1 or cwd != root or not run_paths_safe(root):
             return False
         try:

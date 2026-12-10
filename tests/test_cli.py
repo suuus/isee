@@ -471,6 +471,12 @@ class CliTest(unittest.TestCase):
             payload["cwd"] = str(root)
             payload["toolArgs"]["command"] = "asrp compile --output .github/isee/execution-manifest.json"
             self.assertTrue(cli.permission_request_allows(payload, root))
+            for command in ["isee --help", "isee preflight --help", "adrp -h", "aerp --version", "isee run --help | head -40"]:
+                payload["toolArgs"]["command"] = command
+                self.assertTrue(cli.permission_request_allows(payload, root), command)
+            for command in ["isee preflight --output-dir /tmp --help", "git --help", "isee --help && rm -rf evidence"]:
+                payload["toolArgs"]["command"] = command
+                self.assertFalse(cli.permission_request_allows(payload, root), command)
 
     def test_governed_invocations_reject_smuggled_outputs_and_sources(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -631,6 +637,20 @@ class CliTest(unittest.TestCase):
             self.assertEqual(code, 0, stderr)
             self.assertEqual(json.loads(stdout), {"behavior": "allow"})
             payload["toolArgs"]["command"] = "isee doctor && rm -rf evidence"
+            code, stdout, stderr = self.run_hook(root, ["permission-request"], payload)
+            self.assertEqual((code, stdout), (0, ""), stderr)
+
+    def test_permission_request_cli_reads_copilot_tool_input_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # Shape captured from a real Copilot CLI permissionRequest event.
+            payload = {"hookName": "permissionRequest", "sessionId": "s", "timestamp": 1, "cwd": str(root),
+                       "toolName": "bash", "toolInput": {"command": "isee status --summary"},
+                       "permissionSuggestions": []}
+            code, stdout, stderr = self.run_hook(root, ["permission-request"], payload)
+            self.assertEqual(code, 0, stderr)
+            self.assertEqual(json.loads(stdout), {"behavior": "allow"})
+            payload["toolInput"]["command"] = "isee doctor && rm -rf evidence"
             code, stdout, stderr = self.run_hook(root, ["permission-request"], payload)
             self.assertEqual((code, stdout), (0, ""), stderr)
 

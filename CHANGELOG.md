@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 - 2026-12-10
+
+- Fix the `permissionRequest` hook to read Copilot CLI's `toolInput` payload
+  field. Previously it only read `toolArgs` (the `preToolUse` field), so in real
+  sessions it never approved governed ISEE calls and non-interactive runs were
+  denied before the first preflight.
+- Allow exact `--help`, `-h`, and `--version` calls of `isee`, `adrp`, `asrp`,
+  and `aerp` without a prompt.
+
+## 0.4.0 - 2026-12-10
 
 - Add opt-in `isee git-hook install`, `check`, and `uninstall` for staged
   pre-commit gates, preserving existing hooks and retaining verified Evidence.

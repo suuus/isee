@@ -1,7 +1,7 @@
 {
   "name": "isee",
   "description": "Use ADRP Intent, ASRP Structure, and AERP Evidence from one Copilot agent.",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "author": {
     "name": "Suzanne Daniels",
     "url": "https://github.com/suuus/isee"
