@@ -42,6 +42,41 @@ If preflight reports uncovered Intent controls, stop and route the missing
 execution contract mapping to the decision or Structure owner; approval cannot
 override that gap. Existing gates can be reused by referencing them from ADRP.
 
+## Check agent instructions
+
+From ISEE CLI 0.4.4, `isee context-check` compares the files that instruct
+agents with the decision records in `.github/decisions`. It reads
+`AGENTS.md`, `CLAUDE.md` and `GEMINI.md` anywhere in the repository,
+`.github/copilot-instructions.md`, and Markdown under `.github/instructions`,
+`agents`, `prompts`, `skills` and `chatmodes`. It skips ISEE's own generated
+files.
+
+```bash
+isee context-check --summary
+```
+
+It reports:
+
+- **retired-decision:** a file refers to a decision whose latest record is
+  superseded, deprecated, rejected, expired or revoked, or that a ratified
+  decision supersedes or invalidates.
+- **outdated-version:** a file refers to an older version, such as
+  `ADR-REVIEW v1` or `ADR-REVIEW.v001.json`, when a newer one exists.
+- **never-action:** a line names an action a current decision answers NEVER
+  and contains no prohibition such as "never", "do not" or "must not". This is a
+  wording match, so it is a warning: rephrased instructions are not caught, and
+  a prohibition elsewhere on the line hides a match.
+- **stale-projection:** the generated `.github/isee/context.md` comes from a
+  stale preflight.
+
+The check reads files only, needs no model and never changes an autonomy
+outcome. It exits with 1 when it has findings, so it can run in CI. Preflight
+includes the result in its report and summary line. The status added at the
+start of each Copilot session mentions any findings; to stay fast, it checks only
+root-level files and `.github`. Add `--evidence` to record
+the result as an AERP assessment under `evidence/context-check/`, bound to the
+decisions involved.
+
 ## Copilot hook prompts
 
 With ISEE CLI 0.4.2 or later, the Copilot hook does not treat a quoted,

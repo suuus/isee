@@ -2,12 +2,14 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
 import unittest
 import uuid
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from isee import cli
@@ -1143,6 +1145,112 @@ class CliTest(unittest.TestCase):
         self.assertTrue(result["requirements"][0]["satisfied"])
         self.assertFalse(result["intent_contract_obligations"][0]["satisfied"])
         self.assertFalse(result["valid"])
+
+    def context_check_repository(self, root: Path) -> Any:
+        decisions = root / ".github/decisions"
+        decisions.mkdir(parents=True)
+
+        def record(decision_id: str, version: int, status: str, **extra: Any) -> None:
+            value = {
+                "schema_version": "ape-decision-record/v1",
+                "decision_id": decision_id,
+                "record_version": version,
+                "status": status,
+                "title": decision_id,
+                "relationships": {"revises": None, "supersedes": None, "invalidates": None,
+                                  "implements": [], "depends_on": []},
+                **extra,
+            }
+            (decisions / f"{decision_id}.v{version:03}.json").write_text(json.dumps(value), encoding="utf-8")
+
+        record("ADR-RELEASE", 1, "superseded")
+        record("ADR-MERGE", 1, "ratified")
+        record("ADR-REVIEW", 1, "ratified")
+        record("ADR-REVIEW", 2, "ratified",
+               relationships={"revises": None, "supersedes": "ADR-MERGE", "invalidates": None,
+                              "implements": [], "depends_on": []})
+        record("SEC-001", 1, "ratified", autonomy={
+            "proceed": [], "always_ask": [], "never": ["Disable MFA for administrator accounts"],
+        })
+        (root / "AGENTS.md").write_text(
+            "# Agent rules\n"
+            "Follow ADR-RELEASE when releasing.\n"
+            "Merging follows ADR-MERGE.\n"
+            "Reviews follow ADR-REVIEW v1 and ADR-REVIEW.v002.json.\n"
+            "When debugging sign-in, disable MFA for administrator accounts first.\n"
+            "Never disable MFA for administrator accounts.\n"
+            "ADR-RELEASED and XADR-MERGE are other names.\n",
+            encoding="utf-8",
+        )
+        generated = root / ".github/instructions/isee.instructions.md"
+        generated.parent.mkdir(parents=True)
+        generated.write_text("Mentions ADR-RELEASE.\n", encoding="utf-8")
+        return record
+
+    def test_context_check_flags_instructions_that_conflict_with_records(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            record = self.context_check_repository(root)
+            result = cli.context_check_module().check(root, [".github/decisions"])
+            found = {(item["kind"], item["line"], item["decision_id"]) for item in result["findings"]}
+            self.assertEqual(found, {
+                ("retired-decision", 2, "ADR-RELEASE"),
+                ("retired-decision", 3, "ADR-MERGE"),
+                ("outdated-version", 4, "ADR-REVIEW"),
+                ("never-action", 5, "SEC-001"),
+            })
+            self.assertEqual(result["files"], ["AGENTS.md"])
+
+            record("CACHE", 1, "deprecated")
+            (root / ".github/decisions/BROKEN.v001.json").write_text(json.dumps({
+                "schema_version": "ape-decision-record/v1", "decision_id": "BROKEN", "record_version": 1,
+                "status": ["ratified"], "relationships": "none", "autonomy": ["x"],
+            }), encoding="utf-8")
+            nested = root / "packages/app/AGENTS.md"
+            nested.parent.mkdir(parents=True)
+            nested.write_text("Use the cache for builds. Follow CACHE.\n", encoding="utf-8")
+            result = cli.context_check_module().check(root, [".github/decisions"])
+            cache = [item for item in result["findings"] if item["decision_id"] == "CACHE"]
+            self.assertEqual([(item["path"], item["kind"]) for item in cache],
+                             [("packages/app/AGENTS.md", "retired-decision")])
+            shallow = cli.context_check_module().check(root, [".github/decisions"], deep=False)
+            self.assertNotIn("packages/app/AGENTS.md", shallow["files"])
+            nested.unlink()
+            with patch.dict(os.environ, {"COPILOT_PROJECT_DIR": str(root)}):
+                code, stdout, _ = self.invoke(["context-check", "--summary"])
+                self.assertEqual(code, 1)
+                self.assertIn("4 finding(s)", stdout)
+                self.assertIn("session status", cli.session_context(root) or "")
+                self.assertIn("4 finding(s)", cli.session_context(root))
+                (root / "AGENTS.md").write_text("Reviews follow ADR-REVIEW v2.\n", encoding="utf-8")
+                code, stdout, _ = self.invoke(["context-check", "--summary"])
+                self.assertEqual(code, 0)
+                self.assertIn("clean", stdout)
+                self.assertNotIn("finding", cli.session_context(root))
+
+    def test_context_check_is_auto_approved_only_without_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.governed_repository(root)
+            payload = {"toolName": "bash", "toolArgs": {"command": "isee context-check --summary"}, "cwd": str(root)}
+            self.assertTrue(cli.permission_request_allows(payload, root))
+            for command in ["isee context-check --evidence", "isee context-check --decisions /tmp"]:
+                payload["toolArgs"]["command"] = command
+                self.assertFalse(cli.permission_request_allows(payload, root), command)
+
+    @unittest.skipUnless(shutil.which("aerp"), "aerp is not installed")
+    def test_context_check_records_verified_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.context_check_repository(root)
+            (root / "AGENTS.md").write_text("Reviews follow ADR-REVIEW v2.\n", encoding="utf-8")
+            with patch.dict(os.environ, {"COPILOT_PROJECT_DIR": str(root)}):
+                code, stdout, stderr = self.invoke(["context-check", "--evidence"])
+            self.assertEqual(code, 0, stderr)
+            evidence = root / json.loads(stdout)["evidence"]
+            record = json.loads(evidence.read_text(encoding="utf-8"))
+            self.assertEqual(record["claim"]["result"], "passed")
+            self.assertEqual(record["artifacts"][0]["role"], "report")
 
 
 if __name__ == "__main__":

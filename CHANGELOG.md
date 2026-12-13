@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.4 - 2026-12-13
+
+- Add `isee context-check`, which compares agent instruction files with ADRP
+  decision records and reports references to retired decisions or older
+  versions, lines that name a NEVER action without prohibiting it, and a stale
+  generated ISEE context. It reads files only, exits with 1 on findings, runs
+  without a permission prompt in its read-only form, and can record its result
+  as AERP Evidence with `--evidence`. Preflight and the session status report
+  its findings.
+- Document the measured token cost of the suite.
+
 ## 0.4.3 - 2026-12-10
 
 - Allow the read-only ADRP 0.4 commands `adrp discover` and

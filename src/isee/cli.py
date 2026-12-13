@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 RESOLUTION_SCHEMA = "adrp-resolution/v1"
 MANIFEST_SCHEMA = "isee-execution-manifest/v1"
 DEFAULT_ENTRY_POINT = "repository-development"
@@ -818,6 +818,7 @@ AERP_BUNDLE_VALUES = {
 CLI_INVOCATIONS: dict[tuple[str, str], dict[str, Any]] = {
     ("isee", "doctor"): invocation(positionals=False),
     ("isee", "status"): invocation(flags={"--summary"}, positionals=False),
+    ("isee", "context-check"): invocation(flags={"--summary"}, positionals=False),
     ("isee", "evaluate"): invocation(values={"--manifest", "--evidence", "--preflight"}, flags={"--summary"}, positionals=False),
     ("isee", "preflight"): invocation(
         values={"--decisions", "--structures", "--scope", "--entry-point", "--action", "--output-dir", "--instructions"},
@@ -1443,6 +1444,10 @@ def command_preflight(args: argparse.Namespace) -> dict[str, Any]:
         "governance sources changed or could not be read during preflight; retry",
     )
     coverage = intent_control_coverage(resolution, manifest, root)
+    try:
+        instructions_check = context_check_module().check(root, decisions)
+    except Exception as exc:
+        instructions_check = {"schema_version": "isee-context-check/v1", "error": str(exc), "findings": []}
     fail(
         "unreadable" not in before.values() and source_digests(sources, root) == before,
         "governance sources changed or could not be read during preflight; retry",
@@ -1472,6 +1477,7 @@ def command_preflight(args: argparse.Namespace) -> dict[str, Any]:
         "scoped_intent": manifest["intent_bindings"],
         "sources": before,
         "manifest_digest": "sha256:" + hashlib.sha256(json_text(manifest).encode("utf-8")).hexdigest(),
+        "context_check": instructions_check,
     }
     atomic_write_json(Path(args.output_dir) / "preflight.json", result)
     if args.require_proceed:
@@ -1911,6 +1917,17 @@ def session_context(root: Path) -> str | None:
     if not status["governed"]:
         return None
     lines = ["# ISEE session status", "", status_summary(status), ""]
+    # Advisory only: a failing or slow check must never break the session hook.
+    try:
+        findings = context_check_module().check(root, [".github/decisions"], deep=False)["findings"]
+    except Exception:
+        findings = []
+    if findings:
+        lines.extend([
+            f"Agent instructions in this repository have {len(findings)} finding(s) against the "
+            "decision records. Mention this to the user once and suggest `isee context-check --summary`.",
+            "",
+        ])
     context = root / ".github/isee/context.md"
     if status["present"] and status["current"] and status["sources_governed"] and not status["historical"] and context.is_file():
         lines.extend([context.read_text(encoding="utf-8"), ""])
@@ -1932,6 +1949,67 @@ def command_session_start(args: argparse.Namespace) -> dict[str, str] | None:
 
 def command_status(_: argparse.Namespace) -> dict[str, Any]:
     return governance_status(project_root())
+
+
+def context_check_module() -> Any:
+    if __package__:
+        from . import context_check
+    else:
+        import context_check
+    return context_check
+
+
+def context_check_result(root: Path, decisions: list[str]) -> dict[str, Any]:
+    result = context_check_module().check(root, decisions)
+    status = governance_status(root)
+    if status["present"] and not status["current"] and (root / ".github/isee/context.md").is_file():
+        result["findings"].append({
+            "kind": "stale-projection",
+            "severity": "error",
+            "path": ".github/isee/context.md",
+            "line": None,
+            "decision_id": None,
+            "message": "the generated ISEE context is from a stale preflight; rerun `isee preflight`",
+        })
+        result["clean"] = False
+    return result
+
+
+def capture_context_check_evidence(root: Path, result: dict[str, Any], decisions: list[str]) -> str:
+    output = root / "evidence/context-check" / utc_now().replace(":", "")
+    output.mkdir(parents=True, exist_ok=False)
+    report = output / "report.json"
+    atomic_write_json(report, result)
+    records = context_check_module().load_decisions(root, decisions)
+    involved = sorted({item["decision_id"] for item in result["findings"] if item["decision_id"]})
+    count = len(result["findings"])
+    path = output / "evidence.json"
+    run_json("aerp", [
+        "new", "--type", "assessment", "--subject=agent instructions",
+        f"--claim=Agent instruction files checked against ADRP records: {count} finding(s)",
+        f"--summary=See {report.relative_to(root)}",
+        "--result", "passed" if result["clean"] else "warning",
+        "--producer", "ISEE", "--producer-version", VERSION, "--identity", "isee:local",
+        "--method=isee context-check", "--method-version", "1",
+        "--environment=local", "--target=agent-instructions",
+        "--artifact", str(report), "--artifact-role", "report", "--artifact-root", str(root),
+        "--output", str(path),
+        *(item for decision_id in involved for item in ("--decision", str(records[decision_id]["path"]))),
+    ], cwd=root)
+    fail(
+        run_json("aerp", ["verify", str(path), "--artifact-root", str(root)], cwd=root).get("valid"),
+        "context check Evidence verification failed",
+    )
+    return path.relative_to(root).as_posix()
+
+
+def command_context_check(args: argparse.Namespace) -> dict[str, Any]:
+    root = project_root()
+    decisions = args.decisions or [".github/decisions"]
+    result = context_check_result(root, decisions)
+    if args.evidence:
+        result["evidence"] = capture_context_check_evidence(root, result, decisions)
+    return result
 
 
 def approver_identity() -> str:
@@ -1991,6 +2069,9 @@ def preflight_summary(result: dict[str, Any]) -> str:
             f"manifest {str(result['manifest_fingerprint'])[:19]}…",
         ]
     )
+    findings = len(result.get("context_check", {}).get("findings", []))
+    if findings:
+        line += f" · {findings} instruction finding(s), see `isee context-check --summary`"
     if outcome == "NEVER":
         line += " → do not execute"
     elif result.get("historical") or not result.get("sources_governed", True):
@@ -2113,6 +2194,13 @@ def parser() -> argparse.ArgumentParser:
     status = commands.add_parser("status", help="Show whether the latest preflight is current and approved")
     status.add_argument("--summary", action="store_true", help="Print one status line instead of JSON")
 
+    context_check = commands.add_parser(
+        "context-check", help="Check agent instruction files against ADRP decision records"
+    )
+    context_check.add_argument("--decisions", action="append", help="Defaults to .github/decisions")
+    context_check.add_argument("--evidence", action="store_true", help="Record the result as AERP Evidence")
+    context_check.add_argument("--summary", action="store_true", help="Print one status line instead of JSON")
+
     approve = commands.add_parser(
         "approve", help="Record human approval of the current ALWAYS_ASK or UNRESOLVED preflight"
     )
@@ -2154,6 +2242,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "status":
             result = command_status(args)
             print(status_summary(result)) if args.summary else emit(result)
+        elif args.command == "context-check":
+            result = command_context_check(args)
+            print(context_check_module().summary(result)) if args.summary else emit(result)
+            return 0 if result["clean"] else 1
         elif args.command == "approve":
             emit(command_approve(args))
         elif args.command == "doctor":

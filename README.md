@@ -202,6 +202,7 @@ isee doctor
 isee project --intent-resolution resolved.json --manifest manifest.json
 isee preflight --scope ... --action ... [--entry-point ...] [--summary]
 isee status [--summary]
+isee context-check [--evidence] [--summary]
 isee approve [--note "..."]
 isee run [--entry-point ...] [--scope ... --action ...] [--summary]
 isee git-hook install
@@ -221,7 +222,7 @@ isee evaluate --manifest ... --evidence ... --preflight ... [--summary]
 
 ## Status
 
-This checkout contains ISEE integration `0.4.2` (alpha).
+This checkout contains ISEE integration `0.4.4` (alpha).
 The governed workflow requires ADRP and ASRP `0.2.0` or later and AERP for
 Evidence capture and verification. ISEE orchestrates deterministic local tools;
 approval, signing, producer authentication, policy applicability, and general
