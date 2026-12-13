@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.13 - 2026-12-13
+
+- Fix: an action that is a recorded statement word for word is no longer
+  blocked as a near NEVER. "Reset a customer's MFA factors", recorded as
+  ALWAYS_ASK, previously came back "close to NEVER" because it shares words
+  with "Disable multi-factor authentication for a customer account". Actions
+  that only contain recorded wording are still checked.
+
 ## 0.4.12 - 2026-12-13
 
 - The `isee context-check --summary` line no longer prints `:None` for

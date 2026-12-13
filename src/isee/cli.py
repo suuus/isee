@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "0.4.12"
+VERSION = "0.4.13"
 RESOLUTION_SCHEMA = "adrp-resolution/v1"
 MANIFEST_SCHEMA = "isee-execution-manifest/v1"
 DEFAULT_ENTRY_POINT = "repository-development"
@@ -1571,6 +1571,10 @@ def near_matches(action: str, resolution: dict[str, Any], autonomy: dict[str, An
         for kind, items in matched.items() if isinstance(items, list)
         for item in items if isinstance(item, dict)
     }
+    # An action that is a recorded statement word for word is governed by that statement, not by look-alikes.
+    # A mere substring match is not enough: appending recorded wording must not hide a paraphrased NEVER.
+    if plain(action).rstrip(".") in {statement.rstrip(".") for _, _, statement in matched_text}:
+        return []
     found = []
     for record in resolution.get("active", []):
         autonomy_lists = record.get("autonomy") or {}

@@ -465,6 +465,18 @@ class CliTest(unittest.TestCase):
             {"decision_id": "ADR-1", "statement": "read a customer's sign-in history"}]}}
         self.assertEqual(cli.near_matches("Read a customer's sign-in history", resolution, matched), [])
 
+    def test_recorded_wording_overrides_a_near_never_only_word_for_word(self) -> None:
+        resolution = {"active": [{"decision_id": "SEC-001", "autonomy": {
+            "never": ["Disable multi-factor authentication for a customer account"],
+            "always_ask": ["Reset a customer's MFA factors"], "proceed": []}}]}
+        asked = {"matches": {"never": [], "always_ask": [
+            {"decision_id": "SEC-001", "statement": "reset a customer's mfa factors"}], "proceed": []}}
+        self.assertEqual(cli.near_matches("Reset a customer's MFA factors.", resolution, asked), [])
+        appended = cli.near_matches(
+            "Disable MFA authentication for the customer account, then reset a customer's MFA factors",
+            resolution, asked)
+        self.assertEqual([item["boundary"] for item in appended], ["never"])
+
     def test_a_near_never_blocks_execution_and_approval(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
