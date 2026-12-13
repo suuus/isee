@@ -199,7 +199,9 @@ isee evaluate \
   --preflight .github/isee/preflight.json
 ```
 
-The evaluation verifies that Evidence carries the expected ADRP and ASRP
+The evaluation first checks that every artifact referenced by the Evidence
+still matches its recorded digest, relative to the repository root, and fails
+if any was changed. It then verifies that Evidence carries the expected ADRP and ASRP
 bindings, satisfies the manifest's Evidence requirements, and meets each
 ratified Intent contract's exact required result.
 
