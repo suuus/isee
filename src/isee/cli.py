@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "0.4.7"
+VERSION = "0.4.8"
 RESOLUTION_SCHEMA = "adrp-resolution/v1"
 MANIFEST_SCHEMA = "isee-execution-manifest/v1"
 DEFAULT_ENTRY_POINT = "repository-development"
@@ -46,6 +46,9 @@ STATE_PATH_PATTERN = re.compile(
 )
 GENERATED_STATE_FILES = {"preflight.json", "approval.json", "execution-manifest.json", "active-intent.json"}
 SHELL_TOOL_NAMES = {"bash", "powershell", "shell", "terminal"}
+# Tools that only read or plan. Governance never blocks them: an agent must be able to look
+# and load its planning skills even while the latest outcome is NEVER or awaits approval.
+READ_ONLY_TOOL_NAMES = {"read", "read_file", "view", "search", "grep", "glob", "skill", "report_intent", "ask_user"}
 WRITE_TOOL_NAMES = {
     "create",
     "create_file",
@@ -1322,12 +1325,12 @@ def pre_tool_use_decision(payload: dict[str, Any], root: Path) -> dict[str, str]
             }
         return None
     outcome = status["outcome"]
+    tool_name = payload.get("toolName")
+    normalized_name = tool_name.casefold() if isinstance(tool_name, str) else ""
+    if normalized_name in READ_ONLY_TOOL_NAMES:
+        return None
     is_safe_governance_call = safe_governance_call(payload, root)
     if not status["intent_coverage_complete"] and not is_safe_governance_call:
-        tool_name = payload.get("toolName")
-        normalized_name = tool_name.casefold() if isinstance(tool_name, str) else ""
-        if normalized_name in {"read", "read_file", "search", "grep", "glob"}:
-            return None
         if normalized_name not in WRITE_TOOL_NAMES | SHELL_TOOL_NAMES:
             return {
                 "permissionDecision": "ask",

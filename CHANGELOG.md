@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.8 - 2026-12-13
+
+- The `preToolUse` hook never blocks read-only and planning tools (`view`,
+  `grep`, `glob`, `skill`, `ask_user` and similar). Before, a NEVER outcome
+  left over from the previous preflight stopped the agent from loading the
+  `isee-plan` skill to plan its next action, and an unapproved ALWAYS_ASK or
+  UNRESOLVED outcome made Copilot ask before every file view. Edits and
+  non-governance shell commands are still denied or asked as before.
+
 ## 0.4.7 - 2026-12-13
 
 - The permission hook also approves read-only `cat`/`jq` reads of

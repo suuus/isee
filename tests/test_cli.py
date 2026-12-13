@@ -673,6 +673,11 @@ class CliTest(unittest.TestCase):
                     code, stdout, stderr = self.run_hook(root, ["pre-tool-use"], payload)
                     self.assertEqual(code, 0, stderr)
                     self.assertEqual(json.loads(stdout)["permissionDecision"], decision)
+                    # Reading and loading planning skills is never blocked, so the agent can plan the next action.
+                    for tool, args in [("view", {"path": ".github/isee/context.md"}), ("skill", {"skill": "isee-plan"})]:
+                        self.assertIsNone(cli.pre_tool_use_decision({"toolName": tool, "toolArgs": args, "cwd": str(root)}, root))
+                    edit = {"toolName": "edit", "toolArgs": {"path": "src/app.py"}, "cwd": str(root)}
+                    self.assertEqual(cli.pre_tool_use_decision(edit, root)["permissionDecision"], decision)
 
     def test_permission_request_cli_emits_allow_only_for_approved_call(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
