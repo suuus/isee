@@ -215,6 +215,9 @@ isee evaluate --manifest ... --evidence ... --preflight ... [--summary]
 - [Regular Copilot usage](docs/REGULAR_COPILOT.md)
 - [Agentic flows](docs/AGENTIC_FLOW.md)
 - [Architecture and trust boundaries](docs/ARCHITECTURE.md)
+- [Token cost](docs/TOKEN_COST.md): about 1,000 added input tokens per request
+  with the plugin, about 3,000 with the `isee` agent, plus the session status
+  in a governed repository
 
 ## Status
 

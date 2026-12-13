@@ -10,6 +10,9 @@ copilot plugin install isee-suite@isee
 Select `/agent isee`. The suite includes all specialist agents and skills; no
 `/add-dir` commands or manual copying are required.
 
+The suite adds about 1,000 input tokens to each model request, and about 3,000
+with `/agent isee`; see [Token cost](TOKEN_COST.md).
+
 ## Repository setup
 
 ```bash
