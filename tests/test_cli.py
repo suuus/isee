@@ -1143,6 +1143,37 @@ class CliTest(unittest.TestCase):
             self.assertTrue(result["valid"])
             self.assertTrue(result["requirements"][0]["satisfied"])
 
+    def test_evaluate_rejects_evidence_whose_artifacts_changed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            intent = binding("intent")
+            structure = binding("structure")
+            manifest_path = root / "manifest.json"
+            evidence_path = root / "evidence.json"
+            manifest_value = manifest(intent, structure)
+            manifest_path.write_text(json.dumps(manifest_value), encoding="utf-8")
+            evidence_path.write_text(json.dumps(evidence(intent, structure)), encoding="utf-8")
+            preflight_path = root / "preflight.json"
+            write_matching_preflight(preflight_path, manifest_path, manifest_value, intent)
+            fake = root / "aerp"
+            fake.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = verify ]; then\n"
+                "  printf '{\"valid\":false,\"artifacts\":[{\"path\":\"run/report.json\",\"valid\":false}]}\\n'\n"
+                "  echo 'error: artifact verification failed' >&2; exit 2\n"
+                "fi\n"
+                "printf '{\"valid\":true,\"kind\":\"record\"}\\n'\n",
+                encoding="utf-8",
+            )
+            fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+            with patch.dict(os.environ, {"ISEE_AERP_COMMAND": str(fake)}):
+                code, _, stderr = self.invoke([
+                    "evaluate", "--manifest", str(manifest_path), "--evidence", str(evidence_path),
+                    "--preflight", str(preflight_path),
+                ])
+            self.assertNotEqual(code, 0)
+            self.assertIn("no longer match their recorded digests: run/report.json", stderr)
+
     def test_evaluate_rejects_missing_structure_binding(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "0.4.9"
+VERSION = "0.4.10"
 RESOLUTION_SCHEMA = "adrp-resolution/v1"
 MANIFEST_SCHEMA = "isee-execution-manifest/v1"
 DEFAULT_ENTRY_POINT = "repository-development"
@@ -1862,12 +1862,36 @@ def command_run(args: argparse.Namespace) -> dict[str, Any]:
     return result
 
 
+def verify_evidence_artifacts(evidence: Path, root: Path) -> None:
+    """Evidence only counts while every referenced artifact still matches its recorded digest."""
+    process = subprocess.run(
+        [command_path("aerp"), "verify", str(evidence), "--artifact-root", str(root)],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if process.returncode == 0:
+        return
+    try:
+        report = json.loads(process.stdout)
+    except json.JSONDecodeError:
+        report = {}
+    changed = [
+        str(item.get("path"))
+        for item in report.get("artifacts", [])
+        if isinstance(item, dict) and not item.get("valid")
+    ]
+    detail = ", ".join(changed) if changed else (process.stderr.strip() or "unknown artifact")
+    raise IseeError(f"Evidence artifacts no longer match their recorded digests: {detail}")
+
+
 def command_evaluate(args: argparse.Namespace) -> dict[str, Any]:
     manifest = read_json(Path(args.manifest))
     fail(manifest.get("schema_version") == MANIFEST_SCHEMA, "unsupported execution manifest")
     evidence = read_json(Path(args.evidence))
     fail(evidence.get("schema_version") in {AERP_RECORD_SCHEMA, AERP_BUNDLE_SCHEMA}, "unsupported AERP evidence")
     run_json("aerp", ["validate", args.evidence])
+    verify_evidence_artifacts(Path(args.evidence), project_root())
     records = [evidence] if evidence["schema_version"] == AERP_RECORD_SCHEMA else evidence["records"]
     intent_coverage = None
     if manifest.get("intent_bindings"):

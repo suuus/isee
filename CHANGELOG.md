@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.10 - 2026-12-13
+
+- `isee evaluate` verifies that every artifact referenced by the Evidence
+  still matches its recorded digest, and fails with the changed paths if not.
+  Before, editing a run's report after the fact still evaluated as VALID.
+
 ## 0.4.9 - 2026-12-13
 
 - Preflight reports **near matches**: recorded boundaries that share most of
