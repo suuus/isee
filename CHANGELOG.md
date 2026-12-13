@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.12 - 2026-12-13
+
+- The `isee context-check --summary` line no longer prints `:None` for
+  findings without a line number, such as a stale generated context.
+
 ## 0.4.11 - 2026-12-13
 
 - `isee context-check` also flags instruction lines that come close to a NEVER

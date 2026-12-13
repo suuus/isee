@@ -1323,6 +1323,12 @@ class CliTest(unittest.TestCase):
             self.assertEqual([(item["kind"], item["line"]) for item in result["findings"]], [("never-action", 1)])
             self.assertIn("is close to", result["findings"][0]["message"])
 
+    def test_context_check_summary_omits_missing_line_numbers(self) -> None:
+        finding = {"path": "context.md", "line": None, "message": "is stale"}
+        text = cli.context_check_module().summary({"findings": [finding], "files": [], "decisions": 0})
+        self.assertIn("context.md is stale", text)
+        self.assertNotIn("None", text)
+
     def test_context_check_is_auto_approved_only_without_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

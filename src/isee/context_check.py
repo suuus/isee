@@ -206,7 +206,10 @@ def summary(result: dict[str, Any]) -> str:
             f"ISEE context check: clean · {len(result['files'])} instruction file(s) · "
             f"{result['decisions']} decision(s)"
         )
-    shown = [f"{item['path']}:{item['line']} {item['message']}" for item in findings[:3]]
+    shown = [
+        f"{item['path']}{'' if item['line'] is None else ':' + str(item['line'])} {item['message']}"
+        for item in findings[:3]
+    ]
     if len(findings) > 3:
         shown.append(f"{len(findings) - 3} more")
     return (
