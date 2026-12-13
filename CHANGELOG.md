@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.5 - 2026-12-13
+
+- In a repository with no decision records yet, `isee status` and the session
+  status now say to record the first decisions instead of running a preflight
+  that cannot succeed.
+- The generated Copilot instructions tell agents to check `isee status
+  --summary` before reading the generated context, which does not exist until
+  the first preflight. Agents no longer fail trying to read it.
+
 ## 0.4.4 - 2026-12-13
 
 - Add `isee context-check`, which compares agent instruction files with ADRP

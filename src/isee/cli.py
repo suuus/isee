@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "0.4.4"
+VERSION = "0.4.5"
 RESOLUTION_SCHEMA = "adrp-resolution/v1"
 MANIFEST_SCHEMA = "isee-execution-manifest/v1"
 DEFAULT_ENTRY_POINT = "repository-development"
@@ -322,8 +322,9 @@ def render_instructions(context_path: str, manifest_path: str) -> str:
             "",
             "# ISEE governance",
             "",
-            f"Before planning or making a material change, read `{context_path}` and",
-            f"`{manifest_path}`.",
+            "Before planning or making a material change, run `isee status --summary`.",
+            f"When it reports a current preflight, read `{context_path}` and `{manifest_path}`;",
+            "until the first preflight, those files do not exist yet.",
             "",
             "- Follow active ADRP Intent and ASRP Structure.",
             "- Reuse a current preflight when scope, action, and entry point match; otherwise run scoped preflight.",
@@ -539,9 +540,11 @@ def governance_status(root: Path) -> dict[str, Any]:
     root = root.resolve()
     preflight = read_optional_json(root / ".github/isee/preflight.json")
     if preflight is None:
+        decisions = root / ".github/decisions"
         return {
             "present": False,
-            "governed": (root / ".github/decisions").is_dir(),
+            "governed": decisions.is_dir(),
+            "intent_recorded": decisions.is_dir() and any(decisions.rglob("*.json")),
             "sources_governed": False,
             "historical": False,
             "intent_coverage_complete": False,
@@ -634,6 +637,11 @@ def governance_status(root: Path) -> dict[str, Any]:
 
 def status_summary(status: dict[str, Any]) -> str:
     if not status["present"]:
+        if status["governed"] and not status.get("intent_recorded", True):
+            return (
+                "ISEE: no Intent recorded yet → record the first decisions with the "
+                "context-wizard agent or `adrp`, then run `isee preflight`"
+            )
         if status["governed"]:
             return "ISEE: no preflight yet → run `isee preflight` before material changes"
         return "ISEE: not initialised in this repository"
