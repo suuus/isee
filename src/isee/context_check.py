@@ -12,6 +12,11 @@ import re
 from pathlib import Path
 from typing import Any
 
+try:
+    from . import wording
+except ImportError:  # run as a plain script next to wording.py
+    import wording
+
 SCHEMA = "isee-context-check/v1"
 DECISION_SCHEMA_PREFIX = "ape-decision-record/"
 RETIRED = {"rejected", "deprecated", "superseded", "expired", "revoked"}
@@ -166,6 +171,11 @@ def scan_text(relative: str, text: str, decisions: dict[str, dict[str, Any]]) ->
                 findings.append(finding(
                     "never-action", "warning", relative, number, decision_id,
                     f"names \"{action}\", which {decision_id} answers NEVER, without prohibiting it",
+                ))
+            elif wording.closeness(line, action) is not None:
+                findings.append(finding(
+                    "never-action", "warning", relative, number, decision_id,
+                    f"is close to \"{action}\", which {decision_id} answers NEVER, without prohibiting it",
                 ))
     return findings
 

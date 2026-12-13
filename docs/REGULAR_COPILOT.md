@@ -62,10 +62,12 @@ It reports:
   decision supersedes or invalidates.
 - **outdated-version:** a file refers to an older version, such as
   `ADR-REVIEW v1` or `ADR-REVIEW.v001.json`, when a newer one exists.
-- **never-action:** a line names an action a current decision answers NEVER
-  and contains no prohibition such as "never", "do not" or "must not". This is a
-  wording match, so it is a warning: rephrased instructions are not caught, and
-  a prohibition elsewhere on the line hides a match.
+- **never-action:** a line names an action a current decision answers NEVER,
+  or comes close to it, and contains no prohibition such as "never", "do not"
+  or "must not". "Close" means the line shares most of the action's content
+  words, with abbreviations such as MFA expanded, the same check preflight uses
+  for near matches. This is still a wording match, so it is a warning: some
+  rephrasings are not caught, and a prohibition elsewhere on the line hides a match.
 - **stale-projection:** the generated `.github/isee/context.md` comes from a
   stale preflight.
 

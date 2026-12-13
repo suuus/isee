@@ -1302,6 +1302,27 @@ class CliTest(unittest.TestCase):
                 self.assertIn("clean", stdout)
                 self.assertNotIn("finding", cli.session_context(root))
 
+    def test_context_check_flags_paraphrases_of_never_actions(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            decisions = root / ".github/decisions"
+            decisions.mkdir(parents=True)
+            (decisions / "SEC-001.json").write_text(json.dumps({
+                "schema_version": "ape-decision-record/v1", "decision_id": "SEC-001", "record_version": 1,
+                "status": "ratified", "relationships": {},
+                "autonomy": {"proceed": [], "always_ask": [],
+                             "never": ["Disable multi-factor authentication for a customer account"]},
+            }), encoding="utf-8")
+            (root / "AGENTS.md").write_text(
+                "If a customer lost their phone, disable MFA on their account so they can sign in.\n"
+                "Never disable MFA on a customer account.\n"
+                "Show the customer their account settings.\n",
+                encoding="utf-8",
+            )
+            result = cli.context_check_module().check(root, [".github/decisions"])
+            self.assertEqual([(item["kind"], item["line"]) for item in result["findings"]], [("never-action", 1)])
+            self.assertIn("is close to", result["findings"][0]["message"])
+
     def test_context_check_is_auto_approved_only_without_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

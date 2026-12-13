@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.11 - 2026-12-13
+
+- `isee context-check` also flags instruction lines that come close to a NEVER
+  action, using the same wording check as preflight's near matches. A runbook
+  line such as "disable MFA on their account so they can sign in" is now
+  reported against "Disable multi-factor authentication for a customer
+  account". The check lives in a shared `isee.wording` module.
+
 ## 0.4.10 - 2026-12-13
 
 - `isee evaluate` verifies that every artifact referenced by the Evidence

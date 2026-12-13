@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "0.4.10"
+VERSION = "0.4.11"
 RESOLUTION_SCHEMA = "adrp-resolution/v1"
 MANIFEST_SCHEMA = "isee-execution-manifest/v1"
 DEFAULT_ENTRY_POINT = "repository-development"
@@ -1560,36 +1560,6 @@ def command_preflight(args: argparse.Namespace) -> dict[str, Any]:
 # Near matches catch paraphrases of recorded boundaries ("disable MFA" for "Disable
 # multi-factor authentication"). They never grant anything: a near NEVER blocks the plan
 # until preflight runs with the recorded wording or a decision covers the new wording.
-NEAR_MATCH_THRESHOLD = 0.6
-ABBREVIATIONS = {
-    "mfa": ["multi", "factor", "authentication"],
-    "2fa": ["two", "factor", "authentication"],
-    "pii": ["personal", "data"],
-    "pwd": ["password"],
-    "db": ["database"],
-    "prod": ["production"],
-}
-STOPWORDS = {
-    "a", "an", "and", "are", "as", "at", "be", "by", "can", "for", "from", "i", "in", "into", "is", "it",
-    "its", "my", "of", "on", "or", "our", "please", "so", "that", "the", "their", "them", "they", "this",
-    "to", "we", "with", "you", "your",
-}
-
-
-def content_words(text: str) -> set[str]:
-    words: set[str] = set()
-    for token in re.findall(r"[a-z0-9]+", text.casefold()):
-        for word in ABBREVIATIONS.get(token, [token]):
-            if len(word) < 2 or word in STOPWORDS:
-                continue
-            if word.endswith("ies") and len(word) > 4:
-                word = word[:-3] + "y"
-            elif word.endswith("s") and not word.endswith("ss") and len(word) > 3:
-                word = word[:-1]
-            words.add(word)
-    return words
-
-
 def near_matches(action: str, resolution: dict[str, Any], autonomy: dict[str, Any]) -> list[dict[str, Any]]:
     """Recorded boundaries that share most of their content words with the action but did not match it."""
     def plain(text: Any) -> str:
@@ -1601,7 +1571,6 @@ def near_matches(action: str, resolution: dict[str, Any], autonomy: dict[str, An
         for kind, items in matched.items() if isinstance(items, list)
         for item in items if isinstance(item, dict)
     }
-    asked = content_words(action)
     found = []
     for record in resolution.get("active", []):
         autonomy_lists = record.get("autonomy") or {}
@@ -1609,14 +1578,13 @@ def near_matches(action: str, resolution: dict[str, Any], autonomy: dict[str, An
             for boundary in autonomy_lists.get(kind) or []:
                 if not isinstance(boundary, str) or (kind, record.get("decision_id"), plain(boundary)) in matched_text:
                     continue
-                words = content_words(boundary)
-                shared = words & asked
-                if len(shared) >= 2 and len(shared) / len(words) >= NEAR_MATCH_THRESHOLD:
+                score = wording_module().closeness(action, boundary)
+                if score is not None:
                     found.append({
                         "decision_id": record.get("decision_id"),
                         "boundary": kind,
                         "action": boundary,
-                        "score": round(len(shared) / len(words), 2),
+                        "score": score,
                     })
     order = {"never": 0, "always_ask": 1, "proceed": 2}
     return sorted(found, key=lambda item: (order[item["boundary"]], -item["score"], item["decision_id"] or ""))
@@ -2108,6 +2076,14 @@ def command_session_start(args: argparse.Namespace) -> dict[str, str] | None:
 
 def command_status(_: argparse.Namespace) -> dict[str, Any]:
     return governance_status(project_root())
+
+
+def wording_module() -> Any:
+    if __package__:
+        from . import wording as module
+    else:
+        import wording as module
+    return module
 
 
 def context_check_module() -> Any:
