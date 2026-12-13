@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.6 - 2026-12-13
+
+- The permission hook approves `adrp new` and `asrp new` without a prompt when
+  they write a new draft into `.github/decision-drafts/` or
+  `.github/structure-drafts/` (gate scripts under `scripts/`). Existing files,
+  other folders, `adrp ratify` and `asrp activate` still prompt.
+- The `isee` agent drafts records with these scaffolds, checks tools with
+  `isee doctor`, never chains commands, never reads installed package source,
+  and leaves ratification and activation to the human.
+
 ## 0.4.5 - 2026-12-13
 
 - In a repository with no decision records yet, `isee status` and the session

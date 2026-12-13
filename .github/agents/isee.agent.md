@@ -50,6 +50,15 @@ agentic work.
 - When the status says `STALE`, rerun preflight instead of reusing it.
 - To avoid permission prompts, keep ISEE shell commands plain. Chain governed
   `isee`/`adrp`/`asrp`/`aerp` calls and `jq`/`cat`/`head` reads of governance or
-  evidence files with `&&` or `|`. Don't use redirects (`>`, `2>/dev/null`),
-  `$(…)`, variables, or globs. Write scenario preflights to
+  evidence files with `&&` or `|`. Don't use `;`, redirects (`>`,
+  `2>/dev/null`), `$(…)`, variables, or globs. Write scenario preflights to
   `.github/isee/<name>-run/` with `--instructions` inside that folder.
+- Check tool availability with `isee doctor`, not `which` or chained
+  `--version` calls.
+- Learn record formats from the scaffolds and help, never from source: draft
+  Intent with `adrp new` into `.github/decision-drafts/`, draft Structure with
+  `asrp new` into `.github/structure-drafts/`, and use `--help`. Both run
+  without a permission prompt there. Don't read the installed `adrp`, `asrp`,
+  `aerp` or `isee` package source or the plugin's install folder.
+- Ratification (`adrp ratify`) and Structure activation (`asrp activate`) are
+  human steps. Give the operator the exact commands; don't run them yourself.

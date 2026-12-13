@@ -1241,6 +1241,33 @@ class CliTest(unittest.TestCase):
                 payload["toolArgs"]["command"] = command
                 self.assertFalse(cli.permission_request_allows(payload, root), command)
 
+    def test_scaffolds_are_auto_approved_only_into_draft_folders(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = {"toolName": "bash", "toolArgs": {}, "cwd": str(root)}
+            allowed = [
+                'adrp new --decision-id ADR-X --statement "Agents ask first" --scope "customer platform" '
+                '--always-ask "Reset a password" --output .github/decision-drafts/ADR-X.json',
+                'asrp new --structure-id STR-X --title "X" --scope "customer platform" --owner "Team" '
+                '--gate unit-tests --gate-command "python3 -m unittest" --output .github/structure-drafts/STR-X.json',
+            ]
+            for command in allowed:
+                payload["toolArgs"]["command"] = command
+                self.assertTrue(cli.permission_request_allows(payload, root), command)
+            (root / ".github/decision-drafts").mkdir(parents=True)
+            (root / ".github/decision-drafts/ADR-X.json").write_text("{}", encoding="utf-8")
+            for command in [
+                allowed[0],
+                allowed[0].replace(".github/decision-drafts/ADR-X.json", ".github/decisions/ADR-X.json"),
+                allowed[0].replace(".github/decision-drafts/ADR-X.json", ".github/decision-drafts/../ADR-Y.json"),
+                allowed[1] + " --gate-script /tmp/gate",
+                allowed[1] + " --artifact-root /tmp",
+                "adrp ratify --target .github/decision-drafts/ADR-X.json --output .github/decisions/ADR-X.json",
+                "asrp activate --target .github/structure-drafts/STR-X.json --output .github/structures/STR-X.json",
+            ]:
+                payload["toolArgs"]["command"] = command
+                self.assertFalse(cli.permission_request_allows(payload, root), command)
+
     @unittest.skipUnless(shutil.which("aerp"), "aerp is not installed")
     def test_context_check_records_verified_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

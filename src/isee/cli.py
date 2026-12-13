@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "0.4.5"
+VERSION = "0.4.6"
 RESOLUTION_SCHEMA = "adrp-resolution/v1"
 MANIFEST_SCHEMA = "isee-execution-manifest/v1"
 DEFAULT_ENTRY_POINT = "repository-development"
@@ -797,6 +797,7 @@ def invocation(
     required_outputs: set[str] | None = None,
     evidence_outputs: set[str] | None = None,
     requires_authorization: bool = False,
+    draft_outputs: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     return {
         "values": values or set(),
@@ -806,6 +807,7 @@ def invocation(
         "required_outputs": required_outputs or set(),
         "evidence_outputs": evidence_outputs or set(),
         "requires_authorization": requires_authorization,
+        "draft_outputs": draft_outputs or {},
     }
 
 
@@ -857,6 +859,23 @@ CLI_INVOCATIONS: dict[tuple[str, str], dict[str, Any]] = {
         values={"--scope", "--entry-point", "--as-of", "--output"},
         outputs={"--output": ".github/isee/execution-manifest.json"},
         required_outputs={"--output"},
+    ),
+    # Scaffolds write new drafts only; ratification and activation stay human steps.
+    ("adrp", "new"): invocation(
+        values={
+            "--decision-id", "--statement", "--scope", "--output", "--title", "--owner", "--authority-status",
+            "--proceed", "--always-ask", "--never", "--control", "--no-additional-controls", "--source-uri",
+        },
+        positionals=False,
+        draft_outputs={"--output": ".github/decision-drafts"},
+    ),
+    ("asrp", "new"): invocation(
+        values={
+            "--structure-id", "--title", "--scope", "--owner", "--entry-point", "--runner", "--gate",
+            "--gate-command", "--gate-script", "--artifact-root", "--output",
+        },
+        positionals=False,
+        draft_outputs={"--output": ".github/structure-drafts", "--gate-script": "scripts", "--artifact-root": "."},
     ),
     ("aerp", "validate"): invocation(),
     ("aerp", "fingerprint"): invocation(),
@@ -1019,6 +1038,18 @@ def governed_invocation_is_safe(argv: list[str], root: Path, cwd: Path) -> bool:
         and any(option not in values for option in GOVERNED_SOURCE_DIRS)
     ):
         return False
+    for option, directory in spec["draft_outputs"].items():
+        given = values.get(option, [])
+        if len(given) > 1 or (option == "--output" and not given):
+            return False
+        for value in given:
+            target = resolve_from(value, cwd)
+            base = (root / directory).resolve()
+            if directory == ".":
+                if target != base:
+                    return False
+            elif target.parent != base or target.exists():
+                return False
     for option in spec["evidence_outputs"]:
         given = values.get(option, [])
         if len(given) != 1 or not in_evidence_root(resolve_from(given[0], cwd), root):

@@ -108,6 +108,9 @@ hooks step aside so that each decision is made once.
   auto-approve redirects, `$(…)`, variables, globs, or background jobs.
   A standalone `isee run` from the repository root is allowed by the Bash hook;
   the command itself stops before executing any check if authorization is missing.
+  The `adrp new` and `asrp new` scaffolds are allowed when they write a new
+  draft into `.github/decision-drafts/` or `.github/structure-drafts/`;
+  `adrp ratify` and `asrp activate` always prompt, because they are human steps.
   `isee preflight` may also write a scenario run into
   `.github/isee/<name>-run/`, with `--instructions` inside that folder. While the preflight is
   authorized and current, the hooks also approve the manifest's exact runner
