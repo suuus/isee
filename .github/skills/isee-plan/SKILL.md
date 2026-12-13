@@ -46,6 +46,7 @@ reopen an approved policy decision. If the change materially expands governed
 activity, check the ratified Intent and escalate only what it leaves unresolved.
 
 Do not proceed through `ALWAYS_ASK`, `UNRESOLVED`, or `NEVER` as if they were
-ordinary approval. If `ALWAYS_ASK` or `UNRESOLVED` is not already approved,
+ordinary approval. If the summary names a closest recorded `NEVER`, treat the
+request as `NEVER`: it cannot be approved. If `ALWAYS_ASK` or `UNRESOLVED` is not already approved,
 ask the human to run `isee approve` once for the current plan. Do not ask
 again while the same plan is authorized.

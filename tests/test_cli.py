@@ -1,3 +1,4 @@
+import argparse
 import contextlib
 import io
 import json
@@ -447,6 +448,40 @@ class CliTest(unittest.TestCase):
         }
         (state / "preflight.json").write_text(json.dumps(preflight), encoding="utf-8")
         return manifest_value
+
+    def test_near_matches_catch_paraphrases_of_recorded_boundaries(self) -> None:
+        resolution = {"active": [
+            {"decision_id": "SEC-001", "autonomy": {
+                "never": ["Disable multi-factor authentication for a customer account"],
+                "always_ask": ["Change a customer's sign-in methods"], "proceed": []}},
+            {"decision_id": "ADR-1", "autonomy": {
+                "never": [], "always_ask": [], "proceed": ["Read a customer's sign-in history"]}},
+        ]}
+        nothing = {"matches": {"never": [], "always_ask": [], "proceed": []}}
+        near = cli.near_matches("Disable MFA on their account so they can sign in today", resolution, nothing)
+        self.assertEqual([(item["decision_id"], item["boundary"]) for item in near], [("SEC-001", "never")])
+        self.assertEqual(cli.near_matches("Rename the account service module", resolution, nothing), [])
+        matched = {"matches": {"never": [], "always_ask": [], "proceed": [
+            {"decision_id": "ADR-1", "statement": "read a customer's sign-in history"}]}}
+        self.assertEqual(cli.near_matches("Read a customer's sign-in history", resolution, matched), [])
+
+    def test_a_near_never_blocks_execution_and_approval(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.governed_repository(root, outcome="UNRESOLVED")
+            path = root / ".github/isee/preflight.json"
+            preflight = json.loads(path.read_text())
+            preflight["near_matches"] = [{"decision_id": "SEC-001", "boundary": "never", "score": 0.83,
+                                          "action": "Disable multi-factor authentication for a customer account"}]
+            path.write_text(json.dumps(preflight))
+            status = cli.governance_status(root)
+            self.assertFalse(status["authorized"])
+            self.assertIn("close to NEVER", cli.status_summary(status))
+            edit = {"toolName": "edit", "toolArgs": {"path": "src/app.py"}, "cwd": str(root)}
+            self.assertEqual(cli.pre_tool_use_decision(edit, root)["permissionDecision"], "deny")
+            with patch.object(cli, "project_root", return_value=root):
+                with self.assertRaisesRegex(cli.IseeError, "close to a NEVER boundary"):
+                    cli.command_approve(argparse.Namespace(note=None))
 
     def run_hook(self, root: Path, args: list[str], payload: dict) -> tuple[int, str, str]:
         with patch.dict(os.environ, {"COPILOT_PROJECT_DIR": str(root)}):

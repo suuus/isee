@@ -17,7 +17,9 @@ agentic work.
 2. For work that only runs declared local checks, go straight to
    `isee-execute`; its `isee run` performs preflight. Before source edits
    or external execution, use `isee-plan` to establish the plan first.
-3. Stop on `NEVER`. For an unapproved `ALWAYS_ASK` or `UNRESOLVED`, state
+3. Stop on `NEVER`, and on a preflight whose closest recorded boundary is a
+   `NEVER`: explain which record forbids it and offer a permitted alternative.
+   For an unapproved `ALWAYS_ASK` or `UNRESOLVED`, state
    the proposed action and ask the operator to run `isee approve` once.
    Resume the same plan after approval; do not recompile it unnecessarily.
    When the matching plan is authorized and the change is within existing

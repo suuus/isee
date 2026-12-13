@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.9 - 2026-12-13
+
+- Preflight reports **near matches**: recorded boundaries that share most of
+  their content words with the action, with common abbreviations such as MFA
+  expanded. A near match to a `NEVER` boundary blocks the plan like `NEVER`:
+  `isee status` and `preflight --summary` name the closest record, the
+  `preToolUse` hook denies edits, and `isee approve` refuses. Before, "Disable
+  MFA on their account" came back `UNRESOLVED` and a human could approve it
+  even though SEC-001 forbids disabling multi-factor authentication.
+- The generated instructions, the `isee` agent and the `isee-plan` skill treat
+  a closest recorded `NEVER` as `NEVER`.
+
 ## 0.4.8 - 2026-12-13
 
 - The `preToolUse` hook never blocks read-only and planning tools (`view`,

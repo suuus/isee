@@ -132,7 +132,13 @@ hooks step aside so that each decision is made once.
 
 A preflight is **authorized** when it is current, Intent control coverage is
 complete, and its outcome is `PROCEED`, or `ALWAYS_ASK`/`UNRESOLVED` with a
-matching `isee approve`. A preflight is
+matching `isee approve`. Preflight also lists **near matches**: recorded
+boundaries that share most of their content words with the action, with common
+abbreviations such as MFA expanded. A near match to a `NEVER` boundary blocks
+the plan like `NEVER` and cannot be approved; rerun preflight with the recorded
+wording, or record a decision that covers the new wording. This is a
+deterministic word check, not semantic understanding: it catches "disable MFA"
+for "disable multi-factor authentication", but not every paraphrase. A preflight is
 **current** while the manifest fingerprint and the fingerprints of the decision
 and Structure sources still match. Editing a decision or Structure record marks
 the preflight `STALE` and withdraws any approval.

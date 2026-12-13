@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "0.4.8"
+VERSION = "0.4.9"
 RESOLUTION_SCHEMA = "adrp-resolution/v1"
 MANIFEST_SCHEMA = "isee-execution-manifest/v1"
 DEFAULT_ENTRY_POINT = "repository-development"
@@ -343,7 +343,8 @@ def render_instructions(context_path: str, manifest_path: str) -> str:
             "do not need a new policy decision.",
             "- Escalate only material policy changes that existing Intent does not settle. "
             "A general authorization to edit is not approval to expand the governed activity.",
-            "- Stop on `NEVER`; request human approval for an unapproved `ALWAYS_ASK` or `UNRESOLVED`.",
+            "- Stop on `NEVER`, or when the closest recorded boundary is a `NEVER`; request human approval "
+            "for an unapproved `ALWAYS_ASK` or `UNRESOLVED`.",
             "- Reuse existing Structure and gates when Intent changes.",
             "- Stop if a ratified Intent execution contract does not map to the selected Structure.",
             "- Preserve their exact fingerprints in plans and execution metadata.",
@@ -614,11 +615,16 @@ def governance_status(root: Path) -> dict[str, Any]:
         and approval.get("outcome") == outcome
         and approval.get("sources") == sources
     )
+    nearby = preflight.get("near_matches") if isinstance(preflight.get("near_matches"), list) else []
+    near_never = next(
+        (item for item in nearby if isinstance(item, dict) and item.get("boundary") == "never"), None
+    ) if outcome != "NEVER" else None
     authorized = (
         current
         and intent_coverage_complete
         and not historical
         and sources_governed
+        and near_never is None
         and (outcome == "PROCEED" or (outcome in ASK_OUTCOMES and approved))
     )
     return {
@@ -642,6 +648,7 @@ def governance_status(root: Path) -> dict[str, Any]:
         "approved": approved,
         "approved_by": approval.get("approved_by") if approved and approval else None,
         "authorized": authorized,
+        "near_never": near_never,
     }
 
 
@@ -686,6 +693,12 @@ def status_summary(status: dict[str, Any]) -> str:
         line += " → inspection only; rerun `isee preflight` with the default sources and current time"
     elif not status["intent_coverage_complete"]:
         line += " → review the ratified Intent contract and selected ASRP gates"
+    elif status.get("near_never"):
+        near = status["near_never"]
+        line += (
+            f" → close to NEVER \"{near['action']}\" ({near['decision_id']}); do not execute. Rerun "
+            "`isee preflight` with that wording, or record a decision that covers this wording"
+        )
     elif status["outcome"] in ASK_OUTCOMES and not status["approved"]:
         line += " → ask a human to run `isee approve`"
     elif status["outcome"] == "NEVER":
@@ -1346,10 +1359,14 @@ def pre_tool_use_decision(payload: dict[str, Any], root: Path) -> dict[str, str]
                 "references and the selected ASRP controls."
             ),
         }
-    if outcome == "NEVER" and not is_safe_governance_call:
+    if (outcome == "NEVER" or status.get("near_never")) and not is_safe_governance_call:
         return {
             "permissionDecision": "deny",
-            "permissionDecisionReason": "The latest ISEE preflight outcome is NEVER.",
+            "permissionDecisionReason": (
+                "The latest ISEE preflight outcome is NEVER."
+                if outcome == "NEVER"
+                else status_summary(status)
+            ),
         }
     if outcome in ASK_OUTCOMES and not status["authorized"] and not is_safe_governance_call:
         return {
@@ -1508,6 +1525,8 @@ def command_preflight(args: argparse.Namespace) -> dict[str, Any]:
         Path(args.instructions),
         coverage,
     )
+    nearby = near_matches(args.action, resolution, autonomy)
+    near_never = any(item["boundary"] == "never" for item in nearby) and autonomy.get("outcome") != "NEVER"
     result = {
         "schema_version": "isee-preflight/v1",
         "as_of": as_of,
@@ -1517,8 +1536,9 @@ def command_preflight(args: argparse.Namespace) -> dict[str, Any]:
         "intent_coverage": coverage,
         "permitted_without_confirmation": (
             sources_governed and not historical and coverage["complete"]
-            and autonomy.get("outcome") == "PROCEED"
+            and autonomy.get("outcome") == "PROCEED" and not near_never
         ),
+        "near_matches": nearby,
         "sources_governed": sources_governed,
         "historical": historical,
         "projection": projected,
@@ -1535,6 +1555,72 @@ def command_preflight(args: argparse.Namespace) -> dict[str, Any]:
         fail(coverage["complete"], "--require-proceed needs complete Intent control coverage; review ADRP implementation references and ASRP controls")
         fail(result["permitted_without_confirmation"], f"autonomy outcome is {autonomy.get('outcome')}")
     return result
+
+
+# Near matches catch paraphrases of recorded boundaries ("disable MFA" for "Disable
+# multi-factor authentication"). They never grant anything: a near NEVER blocks the plan
+# until preflight runs with the recorded wording or a decision covers the new wording.
+NEAR_MATCH_THRESHOLD = 0.6
+ABBREVIATIONS = {
+    "mfa": ["multi", "factor", "authentication"],
+    "2fa": ["two", "factor", "authentication"],
+    "pii": ["personal", "data"],
+    "pwd": ["password"],
+    "db": ["database"],
+    "prod": ["production"],
+}
+STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "can", "for", "from", "i", "in", "into", "is", "it",
+    "its", "my", "of", "on", "or", "our", "please", "so", "that", "the", "their", "them", "they", "this",
+    "to", "we", "with", "you", "your",
+}
+
+
+def content_words(text: str) -> set[str]:
+    words: set[str] = set()
+    for token in re.findall(r"[a-z0-9]+", text.casefold()):
+        for word in ABBREVIATIONS.get(token, [token]):
+            if len(word) < 2 or word in STOPWORDS:
+                continue
+            if word.endswith("ies") and len(word) > 4:
+                word = word[:-3] + "y"
+            elif word.endswith("s") and not word.endswith("ss") and len(word) > 3:
+                word = word[:-1]
+            words.add(word)
+    return words
+
+
+def near_matches(action: str, resolution: dict[str, Any], autonomy: dict[str, Any]) -> list[dict[str, Any]]:
+    """Recorded boundaries that share most of their content words with the action but did not match it."""
+    def plain(text: Any) -> str:
+        return " ".join(str(text).split()).casefold()
+
+    matched = autonomy.get("matches") if isinstance(autonomy.get("matches"), dict) else {}
+    matched_text = {
+        (kind, item.get("decision_id"), plain(item.get("statement")))
+        for kind, items in matched.items() if isinstance(items, list)
+        for item in items if isinstance(item, dict)
+    }
+    asked = content_words(action)
+    found = []
+    for record in resolution.get("active", []):
+        autonomy_lists = record.get("autonomy") or {}
+        for kind in ("never", "always_ask", "proceed"):
+            for boundary in autonomy_lists.get(kind) or []:
+                if not isinstance(boundary, str) or (kind, record.get("decision_id"), plain(boundary)) in matched_text:
+                    continue
+                words = content_words(boundary)
+                shared = words & asked
+                if len(shared) >= 2 and len(shared) / len(words) >= NEAR_MATCH_THRESHOLD:
+                    found.append({
+                        "decision_id": record.get("decision_id"),
+                        "boundary": kind,
+                        "action": boundary,
+                        "score": round(len(shared) / len(words), 2),
+                    })
+    order = {"never": 0, "always_ask": 1, "proceed": 2}
+    return sorted(found, key=lambda item: (order[item["boundary"]], -item["score"], item["decision_id"] or ""))
+
 
 
 def binding_key(value: dict[str, Any], kind: str) -> tuple[Any, ...]:
@@ -2081,6 +2167,12 @@ def command_approve(args: argparse.Namespace) -> dict[str, Any]:
     fail(not status["historical"], "historical ISEE preflight is for inspection only")
     fail(status["outcome"] != "NEVER", "a NEVER autonomy outcome cannot be approved")
     fail(
+        status.get("near_never") is None,
+        "this action is close to a NEVER boundary and cannot be approved: "
+        + (f"\"{status['near_never']['action']}\" ({status['near_never']['decision_id']}). " if status.get("near_never") else "")
+        + "Rerun `isee preflight` with the recorded wording, or record a decision that covers this wording.",
+    )
+    fail(
         status["outcome"] in ASK_OUTCOMES,
         f"autonomy outcome {status['outcome']} does not need approval",
     )
@@ -2121,8 +2213,15 @@ def preflight_summary(result: dict[str, Any]) -> str:
     findings = len(result.get("context_check", {}).get("findings", []))
     if findings:
         line += f" · {findings} instruction finding(s), see `isee context-check --summary`"
+    nearby = result.get("near_matches") or []
+    near_never = next((item for item in nearby if item["boundary"] == "never"), None)
+    if nearby and outcome != "NEVER":
+        closest = near_never or nearby[0]
+        line += f" · closest recorded: {closest['boundary'].upper()} \"{closest['action']}\" ({closest['decision_id']})"
     if outcome == "NEVER":
         line += " → do not execute"
+    elif near_never:
+        line += " → close to a NEVER: do not execute or approve; rerun with the recorded wording or record a decision"
     elif result.get("historical") or not result.get("sources_governed", True):
         line += " → inspection only; rerun with the default sources and current time"
     elif not result.get("intent_coverage", {}).get("complete", False):
