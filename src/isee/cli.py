@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "0.4.6"
+VERSION = "0.4.7"
 RESOLUTION_SCHEMA = "adrp-resolution/v1"
 MANIFEST_SCHEMA = "isee-execution-manifest/v1"
 DEFAULT_ENTRY_POINT = "repository-development"
@@ -33,7 +33,14 @@ ASK_OUTCOMES = {"ALWAYS_ASK", "UNRESOLVED"}
 APPROVAL_SCHEMA = "isee-approval/v1"
 VIEWER_COMMANDS = {"cat", "head", "tail", "wc", "jq", "ls"}
 JQ_FILE_OPTIONS = {"-f", "--from-file", "--rawfile", "--slurpfile", "--args", "--jsonargs", "-L", "--arg", "--argjson"}
-READ_ROOTS = (".github/isee", ".github/decisions", ".github/structures", ".github/instructions")
+READ_ROOTS = (
+    ".github/isee",
+    ".github/decisions",
+    ".github/decision-drafts",
+    ".github/structures",
+    ".github/structure-drafts",
+    ".github/instructions",
+)
 STATE_PATH_PATTERN = re.compile(
     r"\.github/isee/(?:preflight|approval|execution-manifest|active-intent)\.json"
 )
@@ -849,9 +856,9 @@ CLI_INVOCATIONS: dict[tuple[str, str], dict[str, Any]] = {
     ("adrp", "discover"): invocation(
         values={"--registry", "--candidate", "--candidates-file", "--as-of"}, positionals=False
     ),
-    ("asrp", "validate"): invocation(),
-    ("asrp", "fingerprint"): invocation(),
-    ("asrp", "inspect"): invocation(),
+    ("asrp", "validate"): invocation(values={"--target"}),
+    ("asrp", "fingerprint"): invocation(values={"--target"}),
+    ("asrp", "inspect"): invocation(values={"--target"}),
     ("asrp", "verify"): invocation(values={"--artifact-root"}),
     ("asrp", "resolve"): invocation(values={"--scope", "--as-of"}),
     ("asrp", "graph"): invocation(),

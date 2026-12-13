@@ -1254,6 +1254,11 @@ class CliTest(unittest.TestCase):
             for command in allowed:
                 payload["toolArgs"]["command"] = command
                 self.assertTrue(cli.permission_request_allows(payload, root), command)
+            payload["toolArgs"]["command"] = (
+                "asrp validate --target .github/structure-drafts/STR-X.json && "
+                "cat .github/decision-drafts/ADR-X.json | jq .gaps"
+            )
+            self.assertTrue(cli.permission_request_allows(payload, root))
             (root / ".github/decision-drafts").mkdir(parents=True)
             (root / ".github/decision-drafts/ADR-X.json").write_text("{}", encoding="utf-8")
             for command in [

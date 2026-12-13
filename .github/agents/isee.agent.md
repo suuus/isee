@@ -55,6 +55,9 @@ agentic work.
   `.github/isee/<name>-run/` with `--instructions` inside that folder.
 - Check tool availability with `isee doctor`, not `which` or chained
   `--version` calls.
+- Read files with your file-view tool, not `cat`, `jq` or `git` in the shell,
+  and don't chain non-governance commands such as `git status` onto ISEE
+  commands. Those reads prompt the operator; the view tool does not.
 - Learn record formats from the scaffolds and help, never from source: draft
   Intent with `adrp new` into `.github/decision-drafts/`, draft Structure with
   `asrp new` into `.github/structure-drafts/`, and use `--help`. Both run

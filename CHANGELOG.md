@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.7 - 2026-12-13
+
+- The permission hook also approves read-only `cat`/`jq` reads of
+  `.github/decision-drafts/` and `.github/structure-drafts/`, and the
+  `--target` form of `asrp validate`, `fingerprint` and `inspect` (ASRP 0.2.2).
+- The `isee` agent reads files with its view tool and doesn't chain
+  non-governance commands, so drafting Intent and Structure takes two or fewer
+  prompts.
+
 ## 0.4.6 - 2026-12-13
 
 - The permission hook approves `adrp new` and `asrp new` without a prompt when
