@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "0.4.13"
+VERSION = "0.4.14"
 RESOLUTION_SCHEMA = "adrp-resolution/v1"
 MANIFEST_SCHEMA = "isee-execution-manifest/v1"
 DEFAULT_ENTRY_POINT = "repository-development"
@@ -887,7 +887,7 @@ CLI_INVOCATIONS: dict[tuple[str, str], dict[str, Any]] = {
     ("adrp", "new"): invocation(
         values={
             "--decision-id", "--statement", "--scope", "--output", "--title", "--owner", "--authority-status",
-            "--proceed", "--always-ask", "--never", "--control", "--no-additional-controls", "--source-uri",
+            "--proceed", "--always-ask", "--never", "--control", "--no-additional-controls", "--source-uri", "--revises",
         },
         positionals=False,
         draft_outputs={"--output": ".github/decision-drafts"},

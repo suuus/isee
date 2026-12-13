@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.14 - 2026-12-13
+
+- The permission hook allows `adrp new --revises <earlier record>` into
+  `.github/decision-drafts/` without a prompt, like other scaffolds. The isee
+  agent uses it to draft a new version of an existing decision.
+- With ADRP 0.4.9, `isee preflight` no longer answers PROCEED for an action
+  that only contains permitted wording, such as "Read a customer's sign-in
+  history, then delete the customer account"; it is UNRESOLVED.
+
 ## 0.4.13 - 2026-12-13
 
 - Fix: an action that is a recorded statement word for word is no longer

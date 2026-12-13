@@ -61,7 +61,8 @@ agentic work.
   and don't chain non-governance commands such as `git status` onto ISEE
   commands. Those reads prompt the operator; the view tool does not.
 - Learn record formats from the scaffolds and help, never from source: draft
-  Intent with `adrp new` into `.github/decision-drafts/`, draft Structure with
+  Intent with `adrp new` into `.github/decision-drafts/` (`--revises <earlier
+  record>` for a new version of an existing decision), draft Structure with
   `asrp new` into `.github/structure-drafts/`, and use `--help`. Both run
   without a permission prompt there. Don't read the installed `adrp`, `asrp`,
   `aerp` or `isee` package source or the plugin's install folder.

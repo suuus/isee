@@ -1358,6 +1358,8 @@ class CliTest(unittest.TestCase):
             allowed = [
                 'adrp new --decision-id ADR-X --statement "Agents ask first" --scope "customer platform" '
                 '--always-ask "Reset a password" --output .github/decision-drafts/ADR-X.json',
+                'adrp new --decision-id ADR-X --statement "Agents ask first" --scope "customer platform" '
+                '--revises .github/decisions/ADR-X/v001.json --output .github/decision-drafts/ADR-X.v2.json',
                 'asrp new --structure-id STR-X --title "X" --scope "customer platform" --owner "Team" '
                 '--gate unit-tests --gate-command "python3 -m unittest" --output .github/structure-drafts/STR-X.json',
             ]
@@ -1375,8 +1377,8 @@ class CliTest(unittest.TestCase):
                 allowed[0],
                 allowed[0].replace(".github/decision-drafts/ADR-X.json", ".github/decisions/ADR-X.json"),
                 allowed[0].replace(".github/decision-drafts/ADR-X.json", ".github/decision-drafts/../ADR-Y.json"),
-                allowed[1] + " --gate-script /tmp/gate",
-                allowed[1] + " --artifact-root /tmp",
+                allowed[2] + " --gate-script /tmp/gate",
+                allowed[2] + " --artifact-root /tmp",
                 "adrp ratify --target .github/decision-drafts/ADR-X.json --output .github/decisions/ADR-X.json",
                 "asrp activate --target .github/structure-drafts/STR-X.json --output .github/structures/STR-X.json",
             ]:
