@@ -104,7 +104,11 @@ hooks step aside so that each decision is made once.
   `isee` calls, such as `validate`, `inspect`, `resolve`, `verify`, `status`,
   and `evaluate`. These can be chained with `&&`, `||`, `;` or `|`, together
   with `jq`, `cat`, `head`, `tail`, `wc` or `ls` reads of governance and
-  evidence files, as long as every part is allowed. ISEE does not
+  evidence files, as long as every part is allowed. Read-only repository
+  queries are allowed too, even before a plan is approved: `grep` on paths
+  inside the repository, and `git status`, `log`, `diff`, `show`, `blame`,
+  `ls-files` and `rev-parse` without options that write or reach outside it
+  (`--output`, `--no-index`, `--ext-diff`, `--textconv`, `--contents`). ISEE does not
   auto-approve redirects, `$(…)`, variables, globs, or background jobs.
   A standalone `isee run` from the repository root is allowed by the Bash hook;
   the command itself stops before executing any check if authorization is missing.
@@ -140,8 +144,11 @@ wording, or record a decision that covers the new wording. An action that is
 a recorded statement word for word is governed by that statement alone, so
 "Reset a customer's MFA factors" recorded as `ALWAYS_ASK` stays askable even
 though it resembles a MFA `NEVER`; containing recorded wording is not enough. This is a
-deterministic word check, not semantic understanding: it catches "disable MFA"
-for "disable multi-factor authentication", but not every paraphrase. A preflight is
+deterministic word check, not semantic understanding. It expands
+abbreviations and common rewordings, so "disable MFA", "turn off two-factor"
+and "bypass 2-step verification" are all close to "disable multi-factor
+authentication". The boundary's leading verb must be present, so "enroll in
+two-factor" is not. Paraphrases outside that vocabulary are not caught. A preflight is
 **current** while the manifest fingerprint and the fingerprints of the decision
 and Structure sources still match. Editing a decision or Structure record marks
 the preflight `STALE` and withdraws any approval.

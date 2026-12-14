@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "0.4.14"
+VERSION = "0.4.15"
 RESOLUTION_SCHEMA = "adrp-resolution/v1"
 MANIFEST_SCHEMA = "isee-execution-manifest/v1"
 DEFAULT_ENTRY_POINT = "repository-development"
@@ -32,6 +32,9 @@ HOOK_PATH = ".github/hooks/isee.json"
 ASK_OUTCOMES = {"ALWAYS_ASK", "UNRESOLVED"}
 APPROVAL_SCHEMA = "isee-approval/v1"
 VIEWER_COMMANDS = {"cat", "head", "tail", "wc", "jq", "ls"}
+GIT_READ_SUBCOMMANDS = {"status", "log", "diff", "show", "blame", "ls-files", "rev-parse"}
+# Options that write files, read outside the repository, or run configured programs.
+GIT_UNSAFE_OPTIONS = ("--output", "--no-index", "--ext-diff", "--textconv", "--contents", "--exec")
 JQ_FILE_OPTIONS = {"-f", "--from-file", "--rawfile", "--slurpfile", "--args", "--jsonargs", "-L", "--arg", "--argjson"}
 READ_ROOTS = (
     ".github/isee",
@@ -1002,6 +1005,28 @@ def viewer_is_safe(argv: list[str], root: Path, cwd: Path) -> bool:
     return True
 
 
+def repository_read_is_safe(argv: list[str], root: Path, cwd: Path) -> bool:
+    """Read-only grep and git queries that stay inside the repository."""
+    if argv[0] == "git":
+        return (
+            len(argv) >= 2
+            and argv[1] in GIT_READ_SUBCOMMANDS
+            and not any(token.startswith(GIT_UNSAFE_OPTIONS) for token in argv[2:])
+        )
+    if argv[0] != "grep":
+        return False
+    for token in argv[1:]:
+        if token.partition("=")[0] in {"-f", "--file"}:
+            return False
+        if token.startswith("-"):
+            continue
+        # The pattern is not a path; any word naming an existing path must stay inside the repository.
+        target = resolve_from(token, cwd)
+        if target.exists() and not is_within(target, root):
+            return False
+    return True
+
+
 def segment_is_safe(argv: list[str], root: Path, cwd: Path) -> bool:
     if Path(argv[0]).name != argv[0]:
         return False
@@ -1009,7 +1034,7 @@ def segment_is_safe(argv: list[str], root: Path, cwd: Path) -> bool:
         return True
     if len(argv) >= 2 and (argv[0], argv[1]) in CLI_INVOCATIONS:
         return governed_invocation_is_safe(argv, root, cwd)
-    return viewer_is_safe(argv, root, cwd)
+    return viewer_is_safe(argv, root, cwd) or repository_read_is_safe(argv, root, cwd)
 
 
 def help_invocation(argv: list[str]) -> bool:

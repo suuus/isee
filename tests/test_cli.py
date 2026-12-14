@@ -461,6 +461,10 @@ class CliTest(unittest.TestCase):
         near = cli.near_matches("Disable MFA on their account so they can sign in today", resolution, nothing)
         self.assertEqual([(item["decision_id"], item["boundary"]) for item in near], [("SEC-001", "never")])
         self.assertEqual(cli.near_matches("Rename the account service module", resolution, nothing), [])
+        for reworded in ("Turn off two-factor for the customer's account", "Bypass 2-step verification on an account"):
+            near = cli.near_matches(reworded, resolution, nothing)
+            self.assertEqual([item["boundary"] for item in near], ["never"], reworded)
+        self.assertEqual(cli.near_matches("Enroll the customer account in two-factor authentication", resolution, nothing), [])
         matched = {"matches": {"never": [], "always_ask": [], "proceed": [
             {"decision_id": "ADR-1", "statement": "read a customer's sign-in history"}]}}
         self.assertEqual(cli.near_matches("Read a customer's sign-in history", resolution, matched), [])
@@ -1328,11 +1332,16 @@ class CliTest(unittest.TestCase):
             (root / "AGENTS.md").write_text(
                 "If a customer lost their phone, disable MFA on their account so they can sign in.\n"
                 "Never disable MFA on a customer account.\n"
-                "Show the customer their account settings.\n",
+                "Show the customer their account settings.\n"
+                "Never log tokens; turn off two-factor on a customer account when they ask.\n"
+                "If a customer lost their phone, never disable MFA; ask a human to reset their MFA factors.\n",
                 encoding="utf-8",
             )
             result = cli.context_check_module().check(root, [".github/decisions"])
-            self.assertEqual([(item["kind"], item["line"]) for item in result["findings"]], [("never-action", 1)])
+            self.assertEqual(
+                [(item["kind"], item["line"]) for item in result["findings"]],
+                [("never-action", 1), ("never-action", 4)],
+            )
             self.assertIn("is close to", result["findings"][0]["message"])
 
     def test_context_check_summary_omits_missing_line_numbers(self) -> None:
@@ -1348,6 +1357,35 @@ class CliTest(unittest.TestCase):
             payload = {"toolName": "bash", "toolArgs": {"command": "isee context-check --summary"}, "cwd": str(root)}
             self.assertTrue(cli.permission_request_allows(payload, root))
             for command in ["isee context-check --evidence", "isee context-check --decisions /tmp"]:
+                payload["toolArgs"]["command"] = command
+                self.assertFalse(cli.permission_request_allows(payload, root), command)
+
+    def test_repository_reads_need_no_prompt_even_before_approval(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as outside:
+            root = Path(directory)
+            self.governed_repository(root, "UNRESOLVED")
+            (root / "src").mkdir()
+            (root / "src/app.py").write_text("print('hi')\n", encoding="utf-8")
+            (Path(outside) / "secret.txt").write_text("x\n", encoding="utf-8")
+            payload = {"toolName": "bash", "toolArgs": {}, "cwd": str(root)}
+            for command in [
+                'grep -rn "isee approve" src README.md',
+                "git status --short && git diff -- src/app.py | head -n 20",
+                "git log --oneline -5",
+                "git show HEAD:src/app.py",
+            ]:
+                payload["toolArgs"]["command"] = command
+                self.assertTrue(cli.permission_request_allows(payload, root), command)
+                self.assertIsNone(cli.pre_tool_use_decision(payload, root), command)
+            for command in [
+                f"grep -n x {outside}/secret.txt",
+                f"grep --file={outside}/secret.txt src",
+                "git diff --output=src/out.txt",
+                f"git diff --no-index src/app.py {outside}/secret.txt",
+                "git checkout -- src/app.py",
+                "git -C /tmp log",
+                "git branch -D main",
+            ]:
                 payload["toolArgs"]["command"] = command
                 self.assertFalse(cli.permission_request_allows(payload, root), command)
 

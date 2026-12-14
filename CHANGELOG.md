@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.15 - 2026-12-14
+
+- The permission hooks allow read-only repository queries without a prompt,
+  even before a plan is approved: `grep` on paths inside the repository, and
+  `git status`, `log`, `diff`, `show`, `blame`, `ls-files` and `rev-parse`.
+  Options that write, read outside the repository or run configured programs
+  still prompt.
+- Near matches understand common rewordings: "turn off", "switch off",
+  "deactivate" and "bypass" read as disable; "two-factor", "2-step
+  verification" and "2SV" as multi-factor authentication; "wipe", "erase" and
+  "purge" as delete. A near match now also needs the boundary's leading verb,
+  so "enroll in two-factor" is no longer close to "disable multi-factor
+  authentication", and "Reset a customer's MFA factors" is no longer close to it
+  either.
+- `isee context-check` judges prohibitions per clause. "Never log tokens; turn
+  off two-factor when asked" is flagged; previously the unrelated "never" hid it.
+
 ## 0.4.14 - 2026-12-13
 
 - The permission hook allows `adrp new --revises <earlier record>` into

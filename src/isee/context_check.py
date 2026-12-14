@@ -30,6 +30,8 @@ PROHIBITION = re.compile(
     r"disallowed|avoid|nor)\b",
     re.IGNORECASE,
 )
+# A prohibition covers only its own clause: "Never log tokens; disable MFA" still names the action.
+CLAUSE = re.compile(r"[.;:!?]+(?:\s|$)|\b(?:but|then|otherwise)\b", re.IGNORECASE)
 VERSION_SUFFIX = r"(?i:\.v(\d{1,4})\b|@v?(\d{1,4})\b|[ \t]+v(?:ersion)?[ \t]*(\d{1,4})\b)?"
 
 
@@ -163,20 +165,22 @@ def scan_text(relative: str, text: str, decisions: dict[str, dict[str, Any]]) ->
                     "outdated-version", "error", relative, number, decision_id,
                     f"refers to {decision_id} version {version}; the latest is version {entry['version']}",
                 ))
-        normalized = normalize(line)
-        if PROHIBITION.search(normalized):
-            continue
-        for decision_id, action, phrase in forbidden:
-            if phrase in normalized:
-                findings.append(finding(
-                    "never-action", "warning", relative, number, decision_id,
-                    f"names \"{action}\", which {decision_id} answers NEVER, without prohibiting it",
-                ))
-            elif wording.closeness(line, action) is not None:
-                findings.append(finding(
-                    "never-action", "warning", relative, number, decision_id,
-                    f"is close to \"{action}\", which {decision_id} answers NEVER, without prohibiting it",
-                ))
+        named: set[tuple[str, str]] = set()
+        for clause in CLAUSE.split(line):
+            normalized = normalize(clause)
+            if not normalized or PROHIBITION.search(normalized):
+                continue
+            for decision_id, action, phrase in forbidden:
+                if (decision_id, action) in named:
+                    continue
+                if phrase in normalized:
+                    message = f"names \"{action}\", which {decision_id} answers NEVER, without prohibiting it"
+                elif wording.closeness(clause, action) is not None:
+                    message = f"is close to \"{action}\", which {decision_id} answers NEVER, without prohibiting it"
+                else:
+                    continue
+                named.add((decision_id, action))
+                findings.append(finding("never-action", "warning", relative, number, decision_id, message))
     return findings
 
 
