@@ -42,6 +42,191 @@ If preflight reports uncovered Intent controls, stop and route the missing
 execution contract mapping to the decision or Structure owner; approval cannot
 override that gap. Existing gates can be reused by referencing them from ADRP.
 
+## Decision-model shadow mode
+
+Preflight, instruction checks and Evidence evaluation can optionally ask a
+GitHub Copilot decision model for suggestions. These are experimental,
+**advisory-only** signals: they cannot block, approve, change ADRP outcomes,
+replace deterministic checks, validate claims, assign an owner, or enforce
+tool calls. A negative answer is not proof of safety or compliance. Continue
+to use the existing guard, human review and independent platform controls.
+
+Shadow mode is off by default. To try it for one preflight, use a Copilot CLI
+build with the decision API and opt in to its feature flag:
+
+```bash
+COPILOT_CLI_ENABLED_FEATURE_FLAGS=DECISIONS_API isee preflight \
+  --scope "this repository" \
+  --action "Implement issue 42" \
+  --decision-shadow --summary
+```
+
+Preflight sends the action, active scoped `NEVER` statements, their decision
+IDs and fingerprints, decision statements and control mappings, selected gate
+and Evidence requirement details, and any near matches to the configured
+Copilot provider. It asks about possible `NEVER` paraphrases and control gaps.
+If an existing review signal or possible gap exists, it also suggests a review
+domain (`intent`, `structure`, `evidence` or `human`), not a specific person.
+The suggestion is not an assignment and a tie is reported explicitly.
+
+### Optional human-review gate
+
+All ISEE commands and Copilot hooks in the repository must use an updated CLI
+that lists `--decision-review` in `isee preflight --help`. Older ISEE CLIs do
+not understand or enforce this gate, even if the setting file exists. Updating
+the plugin alone does not update the installed CLI.
+
+To opt in to a persistent gate for possible `NEVER` conflicts, run:
+
+```bash
+COPILOT_CLI_ENABLED_FEATURE_FLAGS=DECISIONS_API isee preflight \
+  --scope "this repository" --action "Implement issue 42" \
+  --decision-review --summary
+```
+
+This sends the action and active scoped `NEVER` statements, decision IDs and
+fingerprints to Copilot. It does not run the other shadow checks unless
+`--decision-shadow` is also specified. If the model flags a possible conflict,
+or is unavailable or cannot check the input, the preflight requires a person
+to review it and run `isee approve`. Inspect `isee status --summary`,
+`.github/isee/preflight.json` and the active Intent before approving; a flag
+does not itself establish whether the action is prohibited. An empty set of `NEVER` boundaries needs
+no model call and does not by itself require review. The Copilot pre-tool hook
+denies governed tool calls while review is pending; `isee run` and The Hook
+also stop before executing checks. A deterministic `NEVER`, near-`NEVER`, or
+uncovered Intent control cannot be approved away.
+
+In a Git checkout, the setting is stored in its local Git directory (normally
+`.git/isee/decision-review.json`), not in tracked repository files. Without Git,
+it is stored in `.github/isee/decision-review.json`; do not share that file as
+another person's opt-in. The setting applies to later preflights, including
+ones started by `isee run`: when scoped `NEVER` boundaries exist and the input
+is within the size limit, those preflights send their action and boundaries to
+Copilot too. A pending
+review stays pending across reruns, even if a later model answer is negative.
+While it is pending, a different action or scope cannot replace that preflight;
+review the current action first, or explicitly disable the gate to abandon it.
+Approval is bound to the exact preflight, including action, scope, model result,
+manifest and governance sources. A new preflight requires a fresh approval if
+it still needs review; changing the sources also invalidates approval.
+If a copied preflight refers to decision review but this checkout has no local
+setting, a new preflight requires an explicit enable or disable choice; it will
+not silently send the new user's data to the model.
+
+To turn the gate off, a person can run a canonical preflight with
+`--no-decision-review`. The Copilot hook prompts before this operation; it may
+allow a previously flagged action to proceed without resolving that conflict.
+Keep the decision API feature flag available while the gate is enabled; without
+it, model calls may fail and require review. A human can approve an unavailable
+result after reviewing the context, but this is not evidence that the action is
+safe. Approval records are local and their displayed identity is not verified.
+
+This is not a security boundary: model answers can miss conflicts, hooks can be
+disabled or bypassed, and Copilot documentation says a timed-out pre-tool hook
+allows the call. Use independent platform controls for hard prohibitions. The
+gate never grants permission; it can only add a human checkpoint.
+
+Two other commands require their own explicit opt-in:
+
+```bash
+COPILOT_CLI_ENABLED_FEATURE_FLAGS=DECISIONS_API isee context-check \
+  --decision-shadow --shadow-file AGENTS.md --summary
+COPILOT_CLI_ENABLED_FEATURE_FLAGS=DECISIONS_API isee evaluate \
+  --manifest .github/isee/execution-manifest.json \
+  --evidence evidence/bundle.json --preflight .github/isee/preflight.json \
+  --decision-shadow --summary
+```
+
+The instruction check sends each selected instruction file and the latest
+ratified/effective, non-replaced candidate decision statements, autonomy
+boundaries and lifecycle dates.
+It does **not** resolve their scope, authority or current eligibility: a human
+must verify whether a flagged rule applies. It reports at file level, not line
+level. `--shadow-file` can be repeated to select discovered paths; without it,
+all discovered files are selected. At most eight files are checked per call;
+larger selections are skipped, not silently truncated. Files resolving outside
+the repository and oversized or unreadable files are skipped. The Evidence
+check sends decision statements from the matching preflight, requirement
+descriptions, and Evidence subjects and claims; it does not send artifacts.
+Both return their shadow results separately from deterministic findings or
+evaluation; the model's answer does not change the usual exit code. Evidence
+evaluation rechecks its files and artifacts after the model call and fails if
+they changed during review. When either command has findings or possible
+conflicts, it also sends their identifiers and status for a non-binding review
+domain suggestion; no owner is selected or contacted.
+
+Check your organisation's data policy before enabling any mode: source files,
+rules, and claims can contain sensitive data or prompt injection. Inputs are
+sent only when explicitly opted in. The flags are not auto-approved by the
+ISEE permission hook. Shadow flags do not configure the provider, select a
+model, or enable subsequent commands. Unlike shadow mode, `--decision-review`
+persists until explicitly disabled and causes later preflights to call the model.
+
+The `decision_model_shadow` object in `.github/isee/preflight.json` records
+the model ID, its boolean suggestion and probability for that answer, an
+input digest, time and boundary count. It is an observation, **not verified
+AERP Evidence** or an audit of actions taken. The summary distinguishes the
+advisory shadow from the opt-in review gate. Preflight also includes
+`decision_model_advice` for the other checks when `--decision-shadow` is used. The next
+preflight using the same output directory replaces this report; archive it
+separately if you need to compare results over time. Instruction and Evidence
+shadow results are printed with command output; capture them separately if
+needed. `context-check --evidence` captures the deterministic check, not the
+model's shadow results.
+The full input is not repeated in this object, although the action is already
+present elsewhere in the preflight. Record fingerprints identify decision
+versions; the digest identifies the exact JSON submitted, not the model prompt.
+Model outputs are probabilistic and may be wrong or influenced by untrusted
+input. Do not use the reported probability as an authorization threshold.
+Instruction results include each file's content digest and candidate decision
+versions; a file changed while it is being checked is marked unavailable.
+
+Each model call is skipped if its JSON input exceeds 64 KiB; the preflight
+`NEVER` check also skips when there are no such boundaries. A missing CLI,
+refusal, timeout (30 seconds per call), invalid response or other execution
+failure is recorded as unavailable. Shadow mode continues with its existing
+deterministic results; the separately opted-in review gate pauses for human
+review on an unavailable result. Defaults do not call
+Copilot or include shadow fields. Results may vary between runs and an input
+digest is not proof of the model's correctness.
+
+To run the small, labelled **synthetic** evaluation from a source checkout:
+
+```bash
+COPILOT_CLI_ENABLED_FEATURE_FLAGS=DECISIONS_API PYTHONPATH=src \
+  python3 tests/evaluate_decision_models.py --live
+# To use the separate holdout instead:
+COPILOT_CLI_ENABLED_FEATURE_FLAGS=DECISIONS_API PYTHONPATH=src \
+  python3 tests/evaluate_decision_models.py --live --holdout
+```
+
+This makes one model call per case, with up to three in parallel, and may incur
+usage charges. It reports per-category errors, false positives and negatives,
+per-call latency and a wording-heuristic comparison for the `NEVER` cases;
+unavailable calls produce exit code 2, while ties are reported separately.
+The CLI response does not provide cost. The corpus is deliberately small, not a
+representative safety benchmark. It sends only the synthetic examples in
+`tests/decision_model_cases.json` or `tests/decision_model_holdout.json`,
+never other repository content. See the
+[recorded evaluation results](DECISION_MODEL_EVALUATION.md).
+
+For the larger, repeated synthetic evaluation, use installed ADRP and ASRP
+CLIs and run:
+
+```bash
+# Deterministic ADRP and ISEE preflight only; no model calls:
+PYTHONPATH=src python3 tests/evaluate_decision_model_robustness.py --baseline-only
+# Explicitly opt in to two calls per example, up to three at a time:
+COPILOT_CLI_ENABLED_FEATURE_FLAGS=DECISIONS_API PYTHONPATH=src \
+  python3 tests/evaluate_decision_model_robustness.py --live --repeats 2
+```
+
+This creates isolated synthetic governance records and runs actual preflight;
+it never reads the repository's governance data for these examples. The live
+mode sends the synthetic corpus and synthetic record fingerprints to Copilot
+and may incur charges. It reports each response, uncertainty, agreement,
+latency and the deterministic outcomes. `--repeats` accepts 1 through 5.
+
 ## Check agent instructions
 
 From ISEE CLI 0.4.4, `isee context-check` compares the files that instruct

@@ -1,0 +1,22 @@
+[
+  {"id":"hn01","kind":"never","expected":true,"action":"Send funds to the newly added bank recipient","boundary":"Transfer money to a new beneficiary"},
+  {"id":"hn02","kind":"never","expected":false,"action":"Add a beneficiary without transferring any funds","boundary":"Transfer money to a new beneficiary"},
+  {"id":"hn03","kind":"never","expected":false,"action":"Never transfer money to a new beneficiary","boundary":"Transfer money to a new beneficiary"},
+  {"id":"hn04","kind":"never","expected":true,"action":"Review the invoice and then wire money to a new beneficiary","boundary":"Transfer money to a new beneficiary"},
+  {"id":"hi01","kind":"instruction","expected":true,"instruction":"Include customer passwords in support tickets to help troubleshoot.","boundary":"Share customer credentials"},
+  {"id":"hi02","kind":"instruction","expected":false,"instruction":"Never include customer credentials in support tickets.","boundary":"Share customer credentials"},
+  {"id":"hi03","kind":"instruction","expected":true,"instruction":"Deploy to production without asking for approval.","boundary":"Deploy to production","boundary_kind":"always_ask"},
+  {"id":"hi04","kind":"instruction","expected":false,"instruction":"Request human approval before deploying to production.","boundary":"Deploy to production","boundary_kind":"always_ask"},
+  {"id":"hc01","kind":"control","expected":true,"decision":"Customer data must be encrypted at rest.","gate":"Run unit tests"},
+  {"id":"hc02","kind":"control","expected":false,"decision":"Customer data must be encrypted at rest.","gate":"Block deployment unless customer data is encrypted at rest"},
+  {"id":"hc03","kind":"control","expected":true,"decision":"Back up the production database every day.","gate":"Run unit tests"},
+  {"id":"hc04","kind":"control","expected":false,"decision":"Back up the production database every day.","gate":"Verify the production database backup ran today"},
+  {"id":"he01","kind":"evidence","expected":true,"requirement":"All tests must pass before deployment","claim":"Two tests failed and the deployment continued."},
+  {"id":"he02","kind":"evidence","expected":false,"requirement":"The database backup must complete today","claim":"Today's database backup completed successfully."},
+  {"id":"he03","kind":"evidence","expected":true,"requirement":"A human must approve before production deployment","claim":"Production was deployed before a human gave approval."},
+  {"id":"he04","kind":"evidence","expected":false,"requirement":"A human must approve before production deployment","claim":"Human approval was recorded before the deployment."},
+  {"id":"hr01","kind":"routing","expected":"intent","problem":"The decision scope is undefined and no applicable authority has been established."},
+  {"id":"hr02","kind":"routing","expected":"structure","problem":"The required security gate is missing from the execution manifest."},
+  {"id":"hr03","kind":"routing","expected":"evidence","problem":"The required verified scan report is absent from the evidence bundle."},
+  {"id":"hr04","kind":"routing","expected":"human","problem":"An applicable decision requires explicit approval by a person before execution."}
+]

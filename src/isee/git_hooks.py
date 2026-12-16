@@ -73,6 +73,9 @@ def command(args, cli_module=None):
             source = state / name
             if source.is_file():
                 shutil.copyfile(source, destination / name)
+        review_setting = cli_module.decision_review_path(root)
+        if review_setting.is_file():
+            shutil.copyfile(review_setting, destination / "decision-review.json")
         if not governance_status(snapshot).get("authorized"):
             raise IseeError("Staged governance differs from the authorized preflight; stage reviewed governance and rerun preflight")
         env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}

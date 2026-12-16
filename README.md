@@ -81,6 +81,18 @@ Use advisory semantic review to surface likely gaps, with uncertain or
 high-impact cases routed to a human. Reuse existing controls rather than adding
 per-decision Structure pins.
 
+For optional, non-enforcing Copilot decision-model suggestions about rules,
+instructions, control gaps, Evidence and review routing, see
+[decision-model shadow mode](docs/REGULAR_COPILOT.md#decision-model-shadow-mode).
+It is off by default and does not change authorization or evaluation results.
+An optional persistent `--decision-review` gate can instead require human
+review of a possible `NEVER` conflict or an unavailable model; it does not
+allow a model to approve actions or override deterministic prohibitions.
+All ISEE commands and hooks must use a CLI that lists `--decision-review` in
+`isee preflight --help`; older installed CLIs do not enforce the gate.
+See [A Decision Model Is Not the Decision](docs/DECISION_MODELS_BLOG.md) for
+the experiment and the governance gap it addresses.
+
 ### Hooks
 
 Opt in to **The Hook**, a local Git pre-commit gate, with
@@ -136,7 +148,8 @@ hooks step aside so that each decision is made once.
 
 A preflight is **authorized** when it is current, Intent control coverage is
 complete, and its outcome is `PROCEED`, or `ALWAYS_ASK`/`UNRESOLVED` with a
-matching `isee approve`. Preflight also lists **near matches**: recorded
+matching `isee approve`. If the optional decision-review gate requires review,
+authorization also needs approval bound to that preflight. Preflight also lists **near matches**: recorded
 boundaries that share most of their content words with the action, with common
 abbreviations such as MFA expanded. A near match to a `NEVER` boundary blocks
 the plan like `NEVER` and cannot be approved; rerun preflight with the recorded

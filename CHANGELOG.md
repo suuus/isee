@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.16 - 2026-12-16
+
+- Add opt-in Copilot decision-model shadow suggestions for possible NEVER
+  conflicts, instruction drift, control gaps, Evidence mismatches and review
+  routing. They are advisory and do not alter default authorization.
+- Add the separate, persistent, checkout-local `--decision-review` gate. A
+  possible NEVER or unavailable model pauses execution for human review, with
+  approval bound to the exact preflight. Existing deterministic NEVER and
+  near-NEVER outcomes cannot be approved. Disable the gate explicitly with
+  `--no-decision-review`.
+- Document privacy, limitations, synthetic evaluations and the need to update
+  every CLI and hook before relying on the gate. Hooks and model responses are
+  not substitutes for independent platform controls.
+
 ## 0.4.15 - 2026-12-14
 
 - The permission hooks allow read-only repository queries without a prompt,

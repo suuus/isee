@@ -52,8 +52,23 @@ class GitHookTests(unittest.TestCase):
             self.invoke("install")
         self.assertFalse((self.root / ".custom-hooks").exists())
 
+    def test_decision_review_uses_local_git_and_worktree_directories(self):
+        setting = self.root / ".git/isee/decision-review.json"
+        self.assertEqual(cli.decision_review_path(self.root), setting)
+        edit = {"toolName": "edit", "toolArgs": {"path": str(setting)}, "cwd": str(self.root)}
+        self.assertEqual(cli.pre_tool_use_decision(edit, self.root)["permissionDecision"], "ask")
+        worktree = self.root / "worktree"
+        worktree.mkdir()
+        git_dir = self.root / ".git/worktrees/example"
+        git_dir.mkdir(parents=True)
+        (worktree / ".git").write_text("gitdir: ../.git/worktrees/example\n")
+        self.assertEqual(cli.decision_review_path(worktree), git_dir / "isee/decision-review.json")
+
     def test_checks_index_not_worktree_and_retains_output(self):
         (self.root / "app.py").write_text("staged\n")
+        state = self.root / ".git/isee"
+        state.mkdir(parents=True)
+        (state / "decision-review.json").write_text('{"enabled": true}\n')
         self.git("add", "app.py")
         (self.root / "app.py").write_text("unstaged\n")
         original_run = subprocess.run
@@ -63,6 +78,7 @@ class GitHookTests(unittest.TestCase):
                 return original_run(args, **kwargs)
             snapshot = kwargs["cwd"]
             self.assertEqual((snapshot / "app.py").read_text(), "staged\n")
+            self.assertEqual((snapshot / ".github/isee/decision-review.json").read_text(), '{"enabled": true}\n')
             self.assertEqual(kwargs["env"]["COPILOT_PROJECT_DIR"], str(snapshot))
             self.assertFalse(any(key.startswith("GIT_") for key in kwargs["env"]))
             return subprocess.CompletedProcess(args, 0, "gate passed", "")

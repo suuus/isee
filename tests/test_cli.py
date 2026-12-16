@@ -300,6 +300,348 @@ class CliTest(unittest.TestCase):
                     self.assertEqual(cli.read_json(root / ".github/isee/execution-manifest.json")["intent_bindings"],
                                      [intent, additional])
 
+    def test_decision_shadow_is_opt_in_and_does_not_change_preflight_authorization(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            intent = binding("intent")
+            resolved = resolution(intent)
+            active = resolved["active"][0]
+            active["autonomy"] = {"never": ["Disable multi-factor authentication"]}
+            decision_path = root / active["path"]
+            decision_path.parent.mkdir(parents=True, exist_ok=True)
+            decision_path.write_text(json.dumps(decision_record(active)), encoding="utf-8")
+            value = manifest(intent, binding("structure"))
+            autonomy = {"outcome": "PROCEED"}
+
+            def run(name, arguments):
+                if name == "adrp":
+                    return {
+                        "verify-set": {"valid": True}, "resolve": resolved,
+                        "autonomy": autonomy,
+                    }[arguments[0]]
+                cli.atomic_write_json(Path(arguments[arguments.index("--output") + 1]), value)
+                return {}
+
+            args = ["preflight", "--scope", "this repository", "--action", "Check changes"]
+            with contextlib.chdir(root), patch.dict(os.environ, {"COPILOT_PROJECT_DIR": str(root)}):
+                (root / ".github/structures").mkdir(parents=True)
+                with patch.object(cli, "run_json", side_effect=run), \
+                     patch.object(cli, "decision_model_shadow", return_value={
+                         "status": "completed", "possible_never": True,
+                     }) as shadow, \
+                     patch.object(cli, "preflight_model_advice", return_value={
+                         "control_gap": {"status": "completed", "possible_gap": True},
+                         "review_routing": {"status": "completed", "suggested_domain": "intent", "tied": False},
+                     }) as advice:
+                    code, stdout, stderr = self.invoke(args)
+                    self.assertEqual(code, 0, stderr)
+                    baseline = json.loads(stdout)
+                    self.assertNotIn("decision_model_shadow", baseline)
+                    shadow.assert_not_called()
+                    advice.assert_not_called()
+                    self.assertTrue(cli.governance_status(root)["authorized"])
+
+                    code, stdout, stderr = self.invoke(args + ["--decision-shadow"])
+                    self.assertEqual(code, 0, stderr)
+                    observed = json.loads(stdout)
+                    self.assertEqual(observed["decision_model_shadow"]["possible_never"], True)
+                    for key in ("autonomy", "near_matches", "permitted_without_confirmation"):
+                        self.assertEqual(observed[key], baseline[key])
+                    self.assertTrue(cli.governance_status(root)["authorized"])
+                    self.assertEqual(cli.read_json(root / ".github/isee/preflight.json"), observed)
+                    shadow.assert_called_once_with("Check changes", resolved)
+                    self.assertTrue(observed["decision_model_advice"]["control_gap"]["possible_gap"])
+
+                    shadow.return_value = {"status": "unavailable", "reason": "timeout"}
+                    code, stdout, stderr = self.invoke(args + ["--decision-shadow", "--summary"])
+                    self.assertEqual(code, 0, stderr)
+                    self.assertIn("decision shadow unavailable: timeout (advisory only)", stdout)
+                    self.assertTrue(cli.governance_status(root)["authorized"])
+
+                    shadow.return_value = {"status": "completed", "possible_never": False}
+                    for outcome in ("NEVER", "ALWAYS_ASK", "UNRESOLVED"):
+                        autonomy["outcome"] = outcome
+                        code, stdout, stderr = self.invoke(args + ["--decision-shadow"])
+                        self.assertEqual(code, 0, stderr)
+                        self.assertEqual(json.loads(stdout)["autonomy"]["outcome"], outcome)
+                        self.assertFalse(cli.governance_status(root)["authorized"])
+
+    def test_decision_review_gates_execution_and_binds_approval_to_preflight(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            intent = binding("intent")
+            resolved = resolution(intent)
+            resolved["active"][0]["autonomy"] = {"never": ["Delete protected data"]}
+            decision = root / resolved["active"][0]["path"]
+            decision.parent.mkdir(parents=True)
+            decision.write_text(json.dumps(decision_record(intent)), encoding="utf-8")
+            (root / ".github/structures").mkdir(parents=True)
+            value = manifest(intent, binding("structure"))
+            autonomy = {"outcome": "PROCEED"}
+
+            def run(name, arguments):
+                if name == "adrp":
+                    return {"verify-set": {"valid": True}, "resolve": resolved, "autonomy": autonomy}[arguments[0]]
+                cli.atomic_write_json(Path(arguments[arguments.index("--output") + 1]), value)
+                return {}
+
+            args = ["preflight", "--scope", "this repository", "--action", "Update data"]
+            edit = {"toolName": "edit", "toolArgs": {"path": "src/app.py"}, "cwd": str(root)}
+            with contextlib.chdir(root), patch.dict(os.environ, {"COPILOT_PROJECT_DIR": str(root)}), \
+                 patch.object(cli, "run_json", side_effect=run), \
+                 patch.object(cli, "decision_model_shadow", return_value={"status": "completed", "possible_never": True}) as model, \
+                 patch.object(cli, "preflight_model_advice") as advice:
+                code, stdout, stderr = self.invoke(args + ["--decision-review", "--require-proceed"])
+                self.assertEqual(code, 2)
+                self.assertIn("decision review requires human approval", stderr)
+                self.assertTrue((root / ".github/isee/decision-review.json").exists())
+                self.assertFalse(cli.governance_status(root)["authorized"])
+                self.assertEqual(cli.pre_tool_use_decision(edit, root)["permissionDecision"], "deny")
+                approval_call = {"toolName": "bash", "toolArgs": {"command": "isee approve"}, "cwd": str(root)}
+                prompt = cli.pre_tool_use_decision(approval_call, root)
+                self.assertEqual(prompt["permissionDecision"], "ask")
+                self.assertIn('action "Update data"', prompt["permissionDecisionReason"])
+                approval_call["toolArgs"]["command"] = "isee approve && echo unintended"
+                self.assertEqual(cli.pre_tool_use_decision(approval_call, root)["permissionDecision"], "deny")
+                with patch.object(cli, "observe_check") as execute:
+                    code, _, stderr = self.invoke(["run"])
+                    self.assertEqual(code, 2)
+                    self.assertIn("isee approve", stderr)
+                    execute.assert_not_called()
+                advice.assert_not_called()
+
+                model.return_value = {"status": "completed", "possible_never": False}
+                code, stdout, stderr = self.invoke(args)
+                self.assertEqual(code, 0, stderr)
+                self.assertTrue(json.loads(stdout)["decision_review"]["latched"])
+                self.assertFalse(cli.governance_status(root)["authorized"])
+                code, stdout, stderr = self.invoke(["approve", "--note", "reviewed"])
+                self.assertEqual(code, 0, stderr)
+                self.assertEqual(json.loads(stdout)["preflight_digest"], cli.file_digest(root / ".github/isee/preflight.json"))
+                self.assertTrue(cli.governance_status(root)["authorized"])
+                self.assertIsNone(cli.pre_tool_use_decision(edit, root))
+                path = root / ".github/isee/preflight.json"
+                original = cli.read_json(path)
+                altered = json.loads(json.dumps(original))
+                altered["decision_model_shadow"]["probability"] = 0.1
+                cli.atomic_write_json(path, altered)
+                self.assertFalse(cli.governance_status(root)["approved"])
+                self.assertFalse(cli.governance_status(root)["authorized"])
+                cli.atomic_write_json(path, original)
+                self.assertTrue(cli.governance_status(root)["authorized"])
+
+                model.return_value = {"status": "completed", "possible_never": True}
+                code, stdout, stderr = self.invoke(args)
+                self.assertEqual(code, 0, stderr)
+                self.assertFalse(cli.governance_status(root)["authorized"])
+                self.assertFalse(cli.governance_status(root)["approved"])
+                self.assertEqual(self.invoke(["approve"])[0], 0)
+                decision.write_text('{"changed": true}', encoding="utf-8")
+                self.assertFalse(cli.governance_status(root)["authorized"])
+                self.assertFalse(cli.governance_status(root)["approved"])
+
+    def test_decision_review_unavailable_clear_and_explicit_disable(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            intent = binding("intent")
+            resolved = resolution(intent)
+            decision = root / resolved["active"][0]["path"]
+            decision.parent.mkdir(parents=True)
+            decision.write_text(json.dumps(decision_record(intent)), encoding="utf-8")
+            (root / ".github/structures").mkdir(parents=True)
+            value = manifest(intent, binding("structure"))
+            autonomy = {"outcome": "PROCEED"}
+
+            def run(name, arguments):
+                if name == "adrp":
+                    return {"verify-set": {"valid": True}, "resolve": resolved, "autonomy": autonomy}[arguments[0]]
+                cli.atomic_write_json(Path(arguments[arguments.index("--output") + 1]), value)
+                return {}
+
+            args = ["preflight", "--scope", "this repository", "--action", "Check changes"]
+            with contextlib.chdir(root), patch.dict(os.environ, {"COPILOT_PROJECT_DIR": str(root)}), \
+                 patch.object(cli, "run_json", side_effect=run), \
+                 patch.object(cli, "decision_model_shadow") as model:
+                for response in ({"status": "completed", "possible_never": False},
+                                 {"status": "skipped", "reason": "no_never_boundaries", "boundary_count": 0}):
+                    model.return_value = response
+                    code, stdout, stderr = self.invoke(args + ["--decision-review"])
+                    self.assertEqual(code, 0, stderr)
+                    self.assertFalse(json.loads(stdout)["decision_review"]["requires_approval"])
+                    self.assertTrue(cli.governance_status(root)["authorized"])
+                autonomy["outcome"] = "ALWAYS_ASK"
+                model.return_value = {"status": "completed", "possible_never": False}
+                self.assertEqual(self.invoke(args)[0], 0)
+                edit = {"toolName": "edit", "toolArgs": {"path": "src/app.py"}, "cwd": str(root)}
+                self.assertEqual(cli.pre_tool_use_decision(edit, root)["permissionDecision"], "ask")
+                autonomy["outcome"] = "PROCEED"
+                for response in ({"status": "unavailable", "reason": "timeout"},
+                                 {"status": "skipped", "reason": "input_too_large"},
+                                 {"status": "completed"}):
+                    model.return_value = response
+                    code, stdout, stderr = self.invoke(args)
+                    self.assertEqual(code, 0, stderr)
+                    self.assertTrue(json.loads(stdout)["decision_review"]["requires_approval"])
+                    self.assertFalse(cli.governance_status(root)["authorized"])
+                payload = {"toolName": "bash", "toolArgs": {"command": "isee " + " ".join(args + ["--no-decision-review"])},
+                           "cwd": str(root)}
+                self.assertEqual(cli.pre_tool_use_decision(payload, root)["permissionDecision"], "ask")
+                config_edit = {"toolName": "edit", "toolArgs": {"path": ".github/isee/decision-review.json"},
+                               "cwd": str(root)}
+                self.assertEqual(cli.pre_tool_use_decision(config_edit, root)["permissionDecision"], "ask")
+                (root / ".github/isee/decision-review.json").unlink()
+                self.assertFalse(cli.governance_status(root)["current"])
+                self.assertFalse(cli.governance_status(root)["authorized"])
+                model.reset_mock()
+                code, _, stderr = self.invoke(args)
+                self.assertEqual(code, 2)
+                self.assertIn("no local setting", stderr)
+                model.assert_not_called()
+                code, stdout, stderr = self.invoke(args + ["--no-decision-review"])
+                self.assertEqual(code, 0, stderr)
+                self.assertNotIn("decision_review", json.loads(stdout))
+                self.assertFalse((root / ".github/isee/decision-review.json").exists())
+                self.assertTrue(cli.governance_status(root)["authorized"])
+                model.assert_not_called()
+
+    def test_decision_review_never_cannot_be_approved_and_invalid_state_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            self.governed_repository(root, outcome="NEVER")
+            path = root / ".github/isee/preflight.json"
+            preflight = cli.read_json(path)
+            preflight["decision_model_shadow"] = {"status": "completed", "possible_never": True}
+            preflight["decision_review"] = {"schema_version": cli.DECISION_REVIEW_SCHEMA, "review_id": "test",
+                                            "requires_approval": True, "latched": False}
+            cli.atomic_write_json(path, preflight)
+            cli.atomic_write_json(root / ".github/isee/decision-review.json",
+                                  {"schema_version": cli.DECISION_REVIEW_SCHEMA, "enabled": True})
+            with patch.dict(os.environ, {"COPILOT_PROJECT_DIR": str(root)}):
+                code, _, stderr = self.invoke(["approve"])
+            self.assertEqual(code, 2)
+            self.assertIn("NEVER autonomy outcome cannot be approved", stderr)
+            self.assertIn("do not execute", cli.status_summary(cli.governance_status(root)))
+            preflight["autonomy"]["outcome"] = "PROCEED"
+            preflight["decision_review"]["requires_approval"] = False
+            cli.atomic_write_json(path, preflight)
+            self.assertFalse(cli.governance_status(root)["authorized"])
+            self.assertFalse(cli.governance_status(root)["current"])
+
+    def test_decision_review_fails_closed_when_preflight_or_configuration_is_missing_or_invalid(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            self.governed_repository(root)
+            setting = root / ".github/isee/decision-review.json"
+            cli.atomic_write_json(setting, {"schema_version": cli.DECISION_REVIEW_SCHEMA, "enabled": True})
+            edit = {"toolName": "edit", "toolArgs": {"path": "src/app.py"}, "cwd": str(root)}
+            self.assertFalse(cli.governance_status(root)["authorized"])
+            self.assertEqual(cli.pre_tool_use_decision(edit, root)["permissionDecision"], "deny")
+            (root / ".github/isee/preflight.json").unlink()
+            self.assertFalse(cli.governance_status(root)["authorized"])
+            self.assertEqual(cli.pre_tool_use_decision(edit, root)["permissionDecision"], "deny")
+            setting.write_text("invalid JSON", encoding="utf-8")
+            self.assertEqual(cli.pre_tool_use_decision(edit, root)["permissionDecision"], "deny")
+            safe = {"toolName": "bash", "toolArgs": {"command": "isee status"}, "cwd": str(root)}
+            self.assertIsNone(cli.pre_tool_use_decision(safe, root))
+
+    def test_decision_shadow_validates_results_and_keeps_inputs_out_of_arguments(self) -> None:
+        active = {**binding("intent"), "autonomy": {"never": ["Disable MFA"]}}
+        resolved = {"active": [active]}
+        event = {"type": "decision.result", "model": "example-decisions", "answer": {
+            "kind": "boolean", "value": True, "probability": 0.9,
+        }}
+        with patch.object(cli.subprocess, "run", return_value=subprocess.CompletedProcess(
+            [], 0, json.dumps(event), ""
+        )) as run:
+            result = cli.decision_model_shadow("Turn off 2FA", resolved)
+        self.assertEqual(result["status"], "completed")
+        self.assertTrue(result["possible_never"])
+        self.assertEqual(result["model"], "example-decisions")
+        self.assertEqual(result["probability"], 0.9)
+        command = run.call_args.args[0]
+        self.assertNotIn("Turn off 2FA", " ".join(command))
+        payload = json.loads(run.call_args.kwargs["input"])
+        self.assertEqual(payload["action"], "Turn off 2FA")
+        self.assertEqual(payload["prohibited_actions"][0]["record_fingerprint"], active["record_fingerprint"])
+        self.assertEqual(result["input_digest"], "sha256:" + cli.hashlib.sha256(
+            run.call_args.kwargs["input"].encode("utf-8")
+        ).hexdigest())
+        self.assertNotIn("Turn off 2FA", json.dumps(result))
+
+        event["answer"]["value"] = False
+        with patch.object(cli.subprocess, "run", return_value=subprocess.CompletedProcess(
+            [], 0, json.dumps(event), ""
+        )):
+            self.assertFalse(cli.decision_model_shadow("action", resolved)["possible_never"])
+
+        for output in ("not json", json.dumps({**event, "answer": {**event["answer"], "probability": 2}}),
+                       json.dumps({**event, "answer": {**event["answer"], "probability": 10**400}}),
+                       json.dumps(event) + "\n" + json.dumps(event)):
+            with self.subTest(output=output), patch.object(cli.subprocess, "run", return_value=
+                    subprocess.CompletedProcess([], 0, output, "")):
+                self.assertEqual(cli.decision_model_shadow("action", resolved)["reason"], "invalid_response")
+
+    def test_decision_shadow_failures_are_explicit_and_never_raise(self) -> None:
+        resolved = {"active": [{"autonomy": {"never": ["Disable MFA"]}}]}
+        with patch.object(cli.subprocess, "run") as run:
+            self.assertEqual(cli.decision_model_shadow("action", {"active": []})["reason"], "no_never_boundaries")
+            self.assertEqual(cli.decision_model_shadow("x" * 70000, resolved)["reason"], "input_too_large")
+            run.assert_not_called()
+        cases = [
+            (FileNotFoundError(), "copilot_not_found"),
+            (subprocess.TimeoutExpired("copilot", 30), "timeout"),
+            (OSError(), "execution_error"),
+        ]
+        for error, reason in cases:
+            with self.subTest(reason=reason), patch.object(cli.subprocess, "run", side_effect=error):
+                result = cli.decision_model_shadow("action", resolved)
+                self.assertEqual((result["status"], result["reason"]), ("unavailable", reason))
+        with patch.object(cli.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "secret")):
+            result = cli.decision_model_shadow("action", resolved)
+            self.assertEqual(result["reason"], "decision_call_failed")
+            self.assertNotIn("secret", json.dumps(result))
+
+    def test_decision_model_choice_validation_and_preflight_routing(self) -> None:
+        event = {"type": "decision.result", "model": "model-id", "answer": {
+            "kind": "choice", "value": "evidence", "confidence": 0.8, "tied": False,
+            "probabilities": [{"value": "intent", "probability": 0.2},
+                              {"value": "evidence", "probability": 0.8}],
+        }}
+        with patch.object(cli.subprocess, "run", return_value=subprocess.CompletedProcess(
+            [], 0, json.dumps(event), ""
+        )) as run:
+            answer = cli.decision_model_call({"text": "data"}, "Question?", choices=("intent", "evidence"))
+        self.assertEqual((answer["value"], answer["probability"], answer["tied"]), ("evidence", 0.8, False))
+        self.assertEqual(run.call_args.args[0][-4:], ["--choice", "intent", "--choice", "evidence"])
+        event["answer"]["value"] = "admin"
+        with patch.object(cli.subprocess, "run", return_value=subprocess.CompletedProcess(
+            [], 0, json.dumps(event), ""
+        )):
+            self.assertEqual(cli.decision_model_call({}, "?", choices=("intent", "evidence"))["reason"],
+                             "invalid_response")
+
+        intent = binding("intent")
+        value = manifest(intent, binding("structure"))
+        value["gates"].append({"gate_id": "unused", "name": "Unused gate", "mode": "blocking"})
+        value["evidence_requirements"].append({"requirement_id": "UNUSED", "gate_refs": ["unused"]})
+        coverage = contract_coverage(intent)
+        with patch.object(cli, "decision_model_call", side_effect=[
+            {"status": "completed", "value": True},
+            {"status": "completed", "value": "structure", "tied": True},
+        ]) as call:
+            advice = cli.preflight_model_advice("action", {"outcome": "PROCEED"}, coverage, value, [])
+        self.assertTrue(advice["control_gap"]["possible_gap"])
+        self.assertEqual(advice["review_routing"]["suggested_domain"], "structure")
+        self.assertTrue(advice["review_routing"]["tied"])
+        self.assertEqual(call.call_count, 2)
+        context = call.call_args_list[0].args[0]
+        self.assertEqual([gate["gate_id"] for gate in context["gates"]], ["tests"])
+        self.assertEqual([item["requirement_id"] for item in context["evidence_requirements"]], ["TEST-RESULT"])
+        with patch.object(cli, "decision_model_call", return_value={"status": "completed", "value": False}) as call:
+            advice = cli.preflight_model_advice("action", {"outcome": "PROCEED"}, coverage, value, [])
+        self.assertEqual(advice["review_routing"]["reason"], "no_review_signal")
+        call.assert_called_once()
+
     def test_uncovered_intent_controls_block_authorization_and_run(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -513,6 +855,7 @@ class CliTest(unittest.TestCase):
             for command in [
                 "isee doctor && rm -rf evidence",
                 "isee preflight --output-dir /tmp",
+                "isee preflight --scope repo --action check --decision-shadow",
                 "isee approve",
                 "asrp compile --output /tmp/manifest.json",
             ]:
@@ -1159,6 +1502,82 @@ class CliTest(unittest.TestCase):
             self.assertTrue(result["valid"])
             self.assertTrue(result["requirements"][0]["satisfied"])
 
+    def test_evidence_shadow_is_opt_in_and_does_not_change_evaluation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            intent, structure = binding("intent"), binding("structure")
+            manifest_value = manifest(intent, structure)
+            manifest_path, evidence_path, preflight_path = (root / name for name in (
+                "manifest.json", "evidence.json", "preflight.json"
+            ))
+            cli.atomic_write_json(manifest_path, manifest_value)
+            cli.atomic_write_json(evidence_path, evidence(intent, structure))
+            write_matching_preflight(preflight_path, manifest_path, manifest_value, intent)
+            args = ["evaluate", "--manifest", str(manifest_path), "--evidence", str(evidence_path),
+                    "--preflight", str(preflight_path)]
+            def response(*_args, **kwargs):
+                return {"status": "completed", "value": "evidence", "tied": False} if kwargs.get("choices") \
+                    else {"status": "completed", "value": True}
+
+            with patch.object(cli, "run_json", return_value={"valid": True}), \
+                 patch.object(cli, "verify_evidence_artifacts") as verify, \
+                 patch.object(cli, "decision_model_call", side_effect=response) as model:
+                code, stdout, stderr = self.invoke(args)
+                self.assertEqual(code, 0, stderr)
+                baseline = json.loads(stdout)
+                self.assertNotIn("decision_model_shadow", baseline)
+                model.assert_not_called()
+                code, stdout, stderr = self.invoke(args + ["--decision-shadow"])
+                self.assertEqual(code, 0, stderr)
+                observed = json.loads(stdout)
+                self.assertTrue(observed.pop("decision_model_shadow")["possible_mismatch"])
+                self.assertEqual(observed.pop("decision_model_review_routing")["suggested_domain"], "evidence")
+                self.assertEqual(observed, baseline)
+                self.assertEqual(verify.call_count, 3)
+                sent = model.call_args_list[0].args[0]
+                self.assertEqual(sent["evidence"][0]["claim"]["result"], "passed")
+                self.assertNotIn("artifacts", sent["evidence"][0])
+
+                failed = evidence(intent, structure)
+                failed["claim"]["result"] = "failed"
+                cli.atomic_write_json(evidence_path, failed)
+                model.side_effect = lambda *_args, **kwargs: (
+                    {"status": "completed", "value": "evidence", "tied": False} if kwargs.get("choices")
+                    else {"status": "completed", "value": False}
+                )
+                code, stdout, stderr = self.invoke(args + ["--decision-shadow"])
+                self.assertEqual(code, 1, stderr)
+                evaluated = json.loads(stdout)
+                self.assertFalse(evaluated["valid"])
+                self.assertFalse(evaluated["decision_model_shadow"]["possible_mismatch"])
+                self.assertEqual(evaluated["decision_model_review_routing"]["suggested_domain"], "evidence")
+
+    def test_evidence_shadow_detects_changes_during_model_review(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            intent, structure = binding("intent"), binding("structure")
+            value = manifest(intent, structure)
+            manifest_path, evidence_path, preflight_path = (root / name for name in (
+                "manifest.json", "evidence.json", "preflight.json"
+            ))
+            cli.atomic_write_json(manifest_path, value)
+            cli.atomic_write_json(evidence_path, evidence(intent, structure))
+            write_matching_preflight(preflight_path, manifest_path, value, intent)
+
+            def changed(*_args, **_kwargs):
+                cli.atomic_write_json(evidence_path, {"changed": True})
+                return {"status": "unavailable", "reason": "timeout"}
+
+            with patch.object(cli, "run_json", return_value={"valid": True}), \
+                 patch.object(cli, "verify_evidence_artifacts"), \
+                 patch.object(cli, "decision_model_call", side_effect=changed):
+                code, _, stderr = self.invoke([
+                    "evaluate", "--manifest", str(manifest_path), "--evidence", str(evidence_path),
+                    "--preflight", str(preflight_path), "--decision-shadow",
+                ])
+            self.assertEqual(code, 2)
+            self.assertIn("changed during model review", stderr)
+
     def test_evaluate_rejects_evidence_whose_artifacts_changed(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1344,6 +1763,97 @@ class CliTest(unittest.TestCase):
             )
             self.assertIn("is close to", result["findings"][0]["message"])
 
+    def test_instruction_shadow_is_opt_in_selective_and_advisory(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.context_check_repository(root)
+            def response(*_args, **kwargs):
+                return {"status": "completed", "value": "intent", "tied": False} if kwargs.get("choices") \
+                    else {"status": "completed", "value": True}
+
+            with patch.dict(os.environ, {"COPILOT_PROJECT_DIR": str(root)}), \
+                 patch.object(cli, "decision_model_call", side_effect=response) as model:
+                code, stdout, stderr = self.invoke(["context-check"])
+                self.assertEqual(code, 1, stderr)
+                baseline = json.loads(stdout)
+                model.assert_not_called()
+                code, stdout, stderr = self.invoke([
+                    "context-check", "--decision-shadow", "--shadow-file", "AGENTS.md",
+                ])
+                self.assertEqual(code, 1, stderr)
+                observed = json.loads(stdout)
+                shadow = observed.pop("decision_model_shadow")
+                self.assertEqual(observed.pop("decision_model_review_routing")["suggested_domain"], "intent")
+                self.assertEqual(observed, baseline)
+                self.assertTrue(shadow["files"][0]["possible_conflict"])
+                self.assertEqual(shadow["files"][0]["path"], "AGENTS.md")
+                sent = model.call_args_list[0].args[0]
+                self.assertEqual([rule["decision_id"] for rule in sent["candidate_decisions"]], ["SEC-001"])
+                self.assertEqual(sent["candidate_decisions"][0]["autonomy"]["never"],
+                                 ["Disable MFA for administrator accounts"])
+                captured = []
+
+                def capture_report(_root, result, _decisions):
+                    captured.append(json.loads(json.dumps(result)))
+                    return "evidence/report.json"
+
+                with patch.object(cli, "capture_context_check_evidence", side_effect=capture_report):
+                    code, stdout, stderr = self.invoke(["context-check", "--evidence", "--decision-shadow"])
+                    self.assertEqual(code, 1, stderr)
+                    self.assertNotIn("decision_model_shadow", captured[0])
+                    self.assertIn("decision_model_shadow", json.loads(stdout))
+                code, _, stderr = self.invoke(["context-check", "--decision-shadow", "--shadow-file", "missing.md"])
+                self.assertEqual(code, 2)
+                self.assertIn("discovered instruction file", stderr)
+                with patch.object(cli, "capture_context_check_evidence") as capture:
+                    code, _, stderr = self.invoke(["context-check", "--evidence", "--shadow-file", "AGENTS.md"])
+                    self.assertEqual(code, 2)
+                    self.assertIn("requires --decision-shadow", stderr)
+                    capture.assert_not_called()
+
+    def test_instruction_shadow_bounds_and_rejects_outside_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as outside:
+            root = Path(directory)
+            self.context_check_repository(root)
+            target = Path(outside) / "external.md"
+            target.write_text("private", encoding="utf-8")
+            (root / "external.md").symlink_to(target)
+            with patch.object(cli, "decision_model_call") as model:
+                result = cli.instruction_model_shadow(root, [".github/decisions"], ["external.md"])
+                self.assertEqual(result["files"][0]["reason"], "outside_repository")
+                result = cli.instruction_model_shadow(root, [".github/decisions"], ["AGENTS.md"] * 9)
+                self.assertEqual(result["reason"], "too_many_files")
+                model.assert_not_called()
+
+    def test_instruction_shadow_includes_other_decision_boundaries(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            record = self.context_check_repository(root)
+            record("ADR-MAIL", 1, "ratified", decision_statement="Ask before sending email.",
+                   autonomy={"never": [], "always_ask": ["Send customer emails"], "proceed": []})
+            with patch.object(cli, "decision_model_call", return_value={"status": "completed", "value": True}) as model:
+                result = cli.instruction_model_shadow(root, [".github/decisions"], ["AGENTS.md"])
+            candidates = model.call_args.args[0]["candidate_decisions"]
+            mail = next(item for item in candidates if item["decision_id"] == "ADR-MAIL")
+            self.assertEqual(mail["decision_statement"], "Ask before sending email.")
+            self.assertEqual(mail["autonomy"]["always_ask"], ["Send customer emails"])
+            self.assertEqual(result["files"][0]["status"], "completed")
+
+    def test_instruction_shadow_marks_changed_file_unavailable(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.context_check_repository(root)
+
+            def changed(*_args, **_kwargs):
+                (root / "AGENTS.md").write_text("changed", encoding="utf-8")
+                return {"status": "completed", "value": False}
+
+            with patch.object(cli, "decision_model_call", side_effect=changed):
+                result = cli.instruction_model_shadow(root, [".github/decisions"], ["AGENTS.md"])
+            self.assertEqual(result["status"], "partial")
+            self.assertEqual(result["files"][0]["reason"], "instruction_changed")
+            self.assertNotIn("possible_conflict", result["files"][0])
+
     def test_context_check_summary_omits_missing_line_numbers(self) -> None:
         finding = {"path": "context.md", "line": None, "message": "is stale"}
         text = cli.context_check_module().summary({"findings": [finding], "files": [], "decisions": 0})
@@ -1356,9 +1866,12 @@ class CliTest(unittest.TestCase):
             self.governed_repository(root)
             payload = {"toolName": "bash", "toolArgs": {"command": "isee context-check --summary"}, "cwd": str(root)}
             self.assertTrue(cli.permission_request_allows(payload, root))
-            for command in ["isee context-check --evidence", "isee context-check --decisions /tmp"]:
+            for command in ["isee context-check --evidence", "isee context-check --decisions /tmp",
+                            "isee context-check --decision-shadow"]:
                 payload["toolArgs"]["command"] = command
                 self.assertFalse(cli.permission_request_allows(payload, root), command)
+            payload["toolArgs"]["command"] = "isee evaluate --manifest m --evidence e --decision-shadow"
+            self.assertFalse(cli.permission_request_allows(payload, root))
 
     def test_repository_reads_need_no_prompt_even_before_approval(self) -> None:
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as outside:
