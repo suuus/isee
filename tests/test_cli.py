@@ -775,6 +775,7 @@ class CliTest(unittest.TestCase):
         (state / "execution-manifest.json").write_text(json.dumps(manifest_value), encoding="utf-8")
         (state / "context.md").write_text("# Active ISEE context\n", encoding="utf-8")
         preflight = {
+            "as_of": cli.utc_now(),
             "action": "Implement the change",
             "scope": "this repository",
             "autonomy": {"outcome": outcome},
@@ -810,6 +811,59 @@ class CliTest(unittest.TestCase):
         matched = {"matches": {"never": [], "always_ask": [], "proceed": [
             {"decision_id": "ADR-1", "statement": "read a customer's sign-in history"}]}}
         self.assertEqual(cli.near_matches("Read a customer's sign-in history", resolution, matched), [])
+
+    def test_policy_lifecycle_invalidates_cached_approval_without_file_changes(self) -> None:
+        for schema, field in (("ape-decision-record/v1", "expires_at"),
+                              ("ape-decision-record/v1", "review_by"),
+                              ("ape-decision-record/v1", "effective_at"),
+                              ("ape-structure-record/v1", "effective_from")):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                with patch.object(cli, "utc_now", return_value="2030-01-01T10:00:00Z"), \
+                     patch.object(cli, "project_root", return_value=root):
+                    self.governed_repository(root, outcome="ALWAYS_ASK")
+                    source = root / (".github/structures/future.json" if "structure" in schema
+                                     else ".github/decisions/future.json")
+                    cli.atomic_write_json(source, {
+                        "schema_version": schema, "status": "effective",
+                        "lifecycle": {field: "2030-01-01T10:01:00Z"},
+                    })
+                    path = root / ".github/isee/preflight.json"
+                    preflight = cli.read_json(path)
+                    preflight["sources"] = cli.source_digests([str(root / key) for key in preflight["sources"]], root)
+                    cli.atomic_write_json(path, preflight)
+                    cli.command_approve(argparse.Namespace(note="reviewed"))
+                    self.assertTrue(cli.governance_status(root)["authorized"])
+                    self.assertEqual(cli.governance_status(root)["valid_until"], "2030-01-01T10:01:00Z")
+                with patch.object(cli, "utc_now", return_value="2030-01-01T10:01:00Z"), \
+                     patch.object(cli, "project_root", return_value=root):
+                    status = cli.governance_status(root)
+                    self.assertEqual(status["changed_sources"], [])
+                    self.assertFalse(status["authorized"])
+                    self.assertFalse(status["approved"])
+                    self.assertIn("policy lifecycle", cli.status_summary(status))
+                    edit = {"toolName": "edit", "toolArgs": {"path": "src/app.py"}, "cwd": str(root)}
+                    self.assertEqual(cli.pre_tool_use_decision(edit, root)["permissionDecision"], "deny")
+                    edit["toolName"] = "view"
+                    self.assertIsNone(cli.pre_tool_use_decision(edit, root))
+                    with self.assertRaisesRegex(cli.IseeError, "stale"):
+                        cli.command_approve(argparse.Namespace(note=None))
+
+    def test_lifecycle_window_rejects_missing_time_future_time_and_forged_deadline(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            with patch.object(cli, "utc_now", return_value="2030-01-01T10:00:00Z"):
+                self.governed_repository(root)
+                path = root / ".github/isee/preflight.json"
+                original = cli.read_json(path)
+                for change in ({"as_of": None}, {"as_of": "invalid"},
+                               {"as_of": "2031-01-01T10:00:00Z"},
+                               {"valid_until": "2031-01-01T10:00:00Z"}):
+                    with self.subTest(change=change):
+                        cli.atomic_write_json(path, {**original, **change})
+                        self.assertFalse(cli.governance_status(root)["authorized"])
+                cli.atomic_write_json(path, original)
+                self.assertTrue(cli.governance_status(root)["authorized"])
 
     def test_recorded_wording_overrides_a_near_never_only_word_for_word(self) -> None:
         resolution = {"active": [{"decision_id": "SEC-001", "autonomy": {

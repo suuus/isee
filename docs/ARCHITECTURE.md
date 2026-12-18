@@ -11,6 +11,16 @@ ISEE agent and CLI
 ISEE does not reimplement the three profiles. The CLIs remain independently
 usable and independently enforce their schemas and fingerprints.
 
+Humans own policy applicability, acceptable risk, adequate verification and
+accountability. Adopting systems own enforcement, observation and incident
+response. ISEE makes those obligations and their Evidence links inspectable;
+it does not replace the people or platforms responsible for fulfilling them.
+
+The optional [consumer-verification profile](CONSUMER_VERIFICATION.md) describes
+what consumers must demonstrate. Existing platform checks can fulfill it through
+ASRP gates and AERP reports. The bundled Python/SQLite controller illustrates one
+implementation; it is not an additional runtime every adopting team must deploy.
+
 ## Trust boundaries
 
 | Boundary | Owner |

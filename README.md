@@ -15,6 +15,9 @@ This repository is the thin user-facing integration over:
 
 It does not duplicate their standards. It orchestrates their deterministic
 CLIs and projects the result into files GitHub Copilot already understands.
+Humans remain responsible for the rules and adequate verification; adopting
+systems enforce them. ISEE makes the obligations and their Evidence inspectable.
+Reference controllers illustrate integrations, not mandatory new infrastructure.
 
 ## Install
 
@@ -163,8 +166,11 @@ and "bypass 2-step verification" are all close to "disable multi-factor
 authentication". The boundary's leading verb must be present, so "enroll in
 two-factor" is not. Paraphrases outside that vocabulary are not caught. A preflight is
 **current** while the manifest fingerprint and the fingerprints of the decision
-and Structure sources still match. Editing a decision or Structure record marks
-the preflight `STALE` and withdraws any approval.
+and Structure sources still match and its policy validity window has not ended.
+Preflight records `valid_until` at the next activation, review or expiry boundary
+in its ADRP/ASRP sources. Reaching that boundary marks the plan `STALE` and
+withdraws approval even without a file change. Editing a decision or Structure
+record also marks the preflight `STALE` and withdraws any approval.
 Auto-approval also requires the complete canonical directories
 `.github/decisions` and `.github/structures`. This prevents a partial source
 set from omitting a restrictive rule. Auto-approved
@@ -233,6 +239,7 @@ ratified Intent contract's exact required result.
 ```bash
 isee init
 isee doctor
+isee capabilities
 isee project --intent-resolution resolved.json --manifest manifest.json
 isee preflight --scope ... --action ... [--entry-point ...] [--summary]
 isee status [--summary]
@@ -247,6 +254,10 @@ isee evaluate --manifest ... --evidence ... --preflight ... [--summary]
 
 ## Documentation
 
+- [Consumer verification reference](docs/CONSUMER_VERIFICATION.md): opt-in native
+  behavior checks, bounded grants, verified withdrawal and monitoring-ready status.
+- [Guarded mail reference](docs/GUARDED_MAIL_REFERENCE.md): an opt-in, simulated
+  workflow with exact-message approval, independent audit and supervised alerts.
 - [Regular Copilot usage](docs/REGULAR_COPILOT.md)
 - [Agentic flows](docs/AGENTIC_FLOW.md)
 - [Architecture and trust boundaries](docs/ARCHITECTURE.md)
@@ -256,7 +267,7 @@ isee evaluate --manifest ... --evidence ... --preflight ... [--summary]
 
 ## Status
 
-This checkout contains ISEE integration `0.4.5` (alpha).
+This checkout contains ISEE integration `0.4.17` (alpha).
 The governed workflow requires ADRP and ASRP `0.2.0` or later and AERP for
 Evidence capture and verification. ISEE orchestrates deterministic local tools;
 approval, signing, producer authentication, policy applicability, and general

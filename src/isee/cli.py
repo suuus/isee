@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 
-VERSION = "0.4.16"
+VERSION = "0.4.17"
 RESOLUTION_SCHEMA = "adrp-resolution/v1"
 MANIFEST_SCHEMA = "isee-execution-manifest/v1"
 DEFAULT_ENTRY_POINT = "repository-development"
@@ -557,6 +557,38 @@ def source_digests(values: list[str], root: Path) -> dict[str, str]:
     return {key: source_digest(key, root) for key in keys}
 
 
+def policy_time(value: str) -> datetime:
+    try:
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment.astimezone(timezone.utc)
+    except (AttributeError, TypeError, ValueError, OverflowError) as exc:
+        raise IseeError("invalid policy lifecycle timestamp; rerun preflight") from exc
+
+
+def next_policy_boundary(sources: dict[str, str], root: Path, as_of: str) -> str | None:
+    evaluated = policy_time(as_of)
+    boundaries = []
+    # Include future/inactive-in-scope records: their activation can change the next resolution.
+    for source in sources:
+        for path in source_files(root / source):
+            if path.suffix != ".json":
+                continue
+            record = read_json(path)
+            if record.get("schema_version") not in {"ape-decision-record/v1", "ape-structure-record/v1"}:
+                continue
+            if record.get("status") not in {"ratified", "effective"}:
+                continue
+            lifecycle = record.get("lifecycle")
+            fail(isinstance(lifecycle, dict), f"missing lifecycle in {path}")
+            for name in ("effective_at", "effective_from", "review_by", "expires_at"):
+                value = lifecycle.get(name)
+                if value is not None:
+                    moment = policy_time(value)
+                    if moment > evaluated:
+                        boundaries.append(moment)
+    return min(boundaries).isoformat().replace("+00:00", "Z") if boundaries else None
+
+
 def canonical_source(path: Path, directory: Path) -> bool:
     return (
         path.resolve() == path and path.is_relative_to(directory) and path.exists()
@@ -680,6 +712,18 @@ def governance_status(root: Path) -> dict[str, Any]:
         manifest_current and scope_intent_current and intent_coverage_recorded
         and sources_recorded and not changed
     )
+    valid_until = None
+    try:
+        valid_until = next_policy_boundary(sources, root, preflight.get("as_of")) if sources_recorded else None
+        now = policy_time(utc_now())
+        lifecycle_current = bool(
+            sources_recorded and now >= policy_time(preflight.get("as_of"))
+            and (valid_until is None or now < policy_time(valid_until))
+            and ("valid_until" not in preflight or preflight["valid_until"] == valid_until)
+        )
+    except (IseeError, OSError):
+        lifecycle_current = False
+    current = current and lifecycle_current
     try:
         review_configured = decision_review_enabled(root)
         review_config_valid = True
@@ -741,6 +785,8 @@ def governance_status(root: Path) -> dict[str, Any]:
         "scope": preflight.get("scope"),
         "entry_point": manifest["entry_point"]["entry_point_id"] if manifest else None,
         "as_of": preflight.get("as_of"),
+        "valid_until": valid_until,
+        "lifecycle_current": lifecycle_current,
         "manifest_fingerprint": preflight.get("manifest_fingerprint"),
         "current": current,
         "manifest_current": manifest_current,
@@ -780,6 +826,8 @@ def status_summary(status: dict[str, Any]) -> str:
         parts.append(f"approved by {status['approved_by']}" if status["approved"] else "not approved")
     if status["current"]:
         parts.append("current")
+    elif status.get("lifecycle_current") is False:
+        parts.append("STALE (policy lifecycle changed or its validity window is unavailable)")
     elif review and not review.get("current"):
         parts.append("STALE (decision-review configuration or result needs a new preflight)")
     elif status["changed_sources"]:
@@ -797,6 +845,8 @@ def status_summary(status: dict[str, Any]) -> str:
     if status["current"]:
         parts.append(f"scope \"{status['scope']}\"")
         parts.append(f"entry {status['entry_point']}")
+        if status.get("valid_until"):
+            parts.append(f"valid until {status['valid_until']}")
     if review:
         parts.append("decision review required" if review.get("requires_approval") else "decision review clear")
     if status["current"] and not status["sources_governed"]:
@@ -1507,6 +1557,8 @@ def pre_tool_use_decision(payload: dict[str, Any], root: Path) -> dict[str, str]
     if normalized_name in READ_ONLY_TOOL_NAMES:
         return None
     is_safe_governance_call = safe_governance_call(payload, root)
+    if status.get("lifecycle_current") is False and not is_safe_governance_call:
+        return {"permissionDecision": "deny", "permissionDecisionReason": status_summary(status)}
     if not status["intent_coverage_complete"] and not is_safe_governance_call:
         if normalized_name not in WRITE_TOOL_NAMES | SHELL_TOOL_NAMES:
             return {
@@ -1738,6 +1790,7 @@ def command_preflight(args: argparse.Namespace) -> dict[str, Any]:
         "manifest_fingerprint": manifest["integrity"]["manifest_fingerprint"],
         "scoped_intent": manifest["intent_bindings"],
         "sources": before,
+        "valid_until": next_policy_boundary(before, root, as_of),
         "manifest_digest": "sha256:" + hashlib.sha256(json_text(manifest).encode("utf-8")).hexdigest(),
         "context_check": instructions_check,
     }
@@ -1763,6 +1816,10 @@ def command_preflight(args: argparse.Namespace) -> dict[str, Any]:
         setting_path = decision_review_path(root)
         if setting_path.exists():
             setting_path.unlink()
+    fail(
+        historical or result["valid_until"] is None or policy_time(utc_now()) < policy_time(result["valid_until"]),
+        "policy lifecycle changed during preflight; rerun preflight",
+    )
     atomic_write_json(Path(args.output_dir) / "preflight.json", result)
     if args.require_proceed:
         fail(sources_governed, "--require-proceed needs the complete canonical governance directories")
@@ -2661,6 +2718,7 @@ def command_approve(args: argparse.Namespace) -> dict[str, Any]:
         "manifest_fingerprint": preflight.get("manifest_fingerprint"),
         "manifest_digest": preflight.get("manifest_digest"),
         "sources": preflight.get("sources"),
+        "valid_until": status["valid_until"],
     }
     if status.get("decision_review"):
         approval["preflight_digest"] = digest
@@ -2875,6 +2933,20 @@ def parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--summary", action="store_true", help="Print one status line instead of JSON")
 
     commands.add_parser("doctor", help="Check ADRP, ASRP, and AERP availability")
+    commands.add_parser("capabilities", help="Report supported opt-in governance capabilities")
+    consumers = commands.add_parser("consumer-status", help="Inspect current consumer evidence without changing state")
+    consumers.add_argument("--database", required=True)
+    consumers.add_argument("--artifact-root", required=True)
+    consumers.add_argument("--repository", default=".")
+    consumers.add_argument("--contract", required=True)
+    consumers.add_argument("--action", required=True, help="Operator-configured management action; not inferred from task content")
+    consumers.add_argument("--epoch", type=int)
+    consumers.add_argument("--phase", choices=("activate", "withdraw"))
+    consumers.add_argument("--as-of", help="Historical inspection only; cannot establish effect readiness")
+    consumers.add_argument("--require-active", action="store_true", help="Require active verification readiness; individual effects still need their own authorization")
+    ledger = commands.add_parser("consumer-verify-ledger", help="Verify history against an independently retained checkpoint")
+    ledger.add_argument("export")
+    ledger.add_argument("--checkpoint", required=True)
 
     status = commands.add_parser("status", help="Show whether the latest preflight is current and approved")
     status.add_argument("--summary", action="store_true", help="Print one status line instead of JSON")
@@ -2945,6 +3017,16 @@ def main(argv: list[str] | None = None) -> int:
             result = command_doctor(args)
             emit(result)
             return 0 if result["healthy"] else 1
+        elif args.command == "capabilities":
+            emit({"profiles": ["isee-consumer-verification/v1"], "policy_lifecycle_deadlines": True})
+        elif args.command in {"consumer-status", "consumer-verify-ledger"}:
+            if __package__:
+                from .consumer_cli import command
+            else:
+                from isee.consumer_cli import command
+            result = command(args)
+            emit(result)
+            return 0 if result.get("passed", result.get("valid", False)) else 1
         elif args.command == "permission-request":
             result = command_permission_request(args)
             if result is not None:

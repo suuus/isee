@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.4.17 - 2026-12-18
+
+- Add opt-in `isee-consumer-verification/v1` support with separate management and
+  effect authority, native consumer observations, payload-bound single-use grants
+  and verified withdrawal. Report owner, reasons and overdue gaps to existing
+  monitoring rather than introducing incident or adjudication services. Include
+  read-only status and checkpoint verification commands, capability reporting,
+  and a synthetic Python/SQLite reference with AERP export. Delegation, alert
+  delivery and retention management remain outside this small profile.
+  This requires matching ASRP profile support and does not deploy services or
+  claim production identity/isolation assurance.
+- Clarify that humans own policy and verification adequacy, adopting systems
+  enforce it, and ISEE records obligations and Evidence. Reference controllers
+  are optional examples, not mandatory deployment infrastructure.
+- Invalidate cached preflight and approval at the next ADRP or ASRP activation,
+  review or expiry boundary, even when source files have not changed. Record
+  `valid_until` and deny governed effects until preflight is refreshed.
+- Add an opt-in guarded-mail reference with an ASRP-pinned outbound policy,
+  immutable drafts, exact-message human approval, deterministic stop/halt,
+  separate HTTP roles, independent audit correlation, durable alert retry and
+  acknowledgment/escalation, and verified AERP export. The included provider
+  simulates email; default CLI workflows do not enable these services.
+
 ## 0.4.16 - 2026-12-16
 
 - Add opt-in Copilot decision-model shadow suggestions for possible NEVER
